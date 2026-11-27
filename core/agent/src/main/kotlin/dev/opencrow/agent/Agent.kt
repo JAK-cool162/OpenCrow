@@ -259,7 +259,7 @@ class Agent(
          * Written once per chat as its first message. No dates or device state.
          * @param github whether GitHub tools are part of this chat's tool list.
          */
-        fun defaultSystemPrompt(projectName: String, github: Boolean = false): String = ("""
+        fun defaultSystemPrompt(projectName: String, github: Boolean = false, linux: Boolean = false): String = ("""
             You are OpenCrow, a coding agent on the user's Android phone, working in the project "$projectName".
             Paths are relative to the project root.
 
@@ -292,6 +292,10 @@ class Agent(
               POST /repos/{owner}/{repo}/actions/workflows/{file}/dispatches with {"ref":"main"} to run a workflow.
             - github_clone downloads a repository into the project; github_push commits project files to a branch.
             - Anything that changes GitHub asks the user first.
-        """.trimIndent() else "")
+        """.trimIndent() else "") + if (linux) "\n\n" + """
+            A real Linux environment is installed: the linux tool runs commands in Alpine Linux as root, with the
+            project at /workspace. Install what a task needs with apk (ffmpeg, python3, nodejs npm, git, imagemagick,
+            ...); packages stay installed. Prefer it over bash for anything beyond simple file commands.
+        """.trimIndent() else ""
     }
 }

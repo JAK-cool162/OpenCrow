@@ -116,6 +116,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var githubLogin by mutableStateOf(ctx.getSharedPreferences("ui", 0).getString("githubLogin", null)?.takeIf { githubVault.get() != null }); private set
     var githubSignIn by mutableStateOf<GitHubSignIn>(GitHubSignIn.Idle); private set
     private var signInJob: kotlinx.coroutines.Job? = null
+    val linux = LinuxEnv(app)
+    /** The open chat's subagent tool (declared before init: buildAgent sets it during startup). */
+    private var subagents: SubagentTools? = null
+    /** Linux environment status line for Settings; null when idle. */
+    var linuxProgress by mutableStateOf<String?>(null); private set
+    var linuxInstalled by mutableStateOf(linux.installed); private set
+    var linuxSize by mutableStateOf(0L); private set
     /** A recording the agent is waiting for; MainActivity shows the recording window. */
     var recording by mutableStateOf<RecordRequest?>(null); private set
     val plugins = mutableStateListOf<PluginTools.Plugin>()
@@ -291,6 +298,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             PluginTools(pluginsDir, workspace),
             WebTools(workspace, AndroidImageEncoder, visionAvailable = { settings.model == DeepSeekPricing.FLASH }),
             RecordTools(workspace, ::record) { v -> if (settings.model == DeepSeekPricing.FLASH) videoFrameForModel(v, ctx.cacheDir) else null },
+            if (linux.installed) dev.opencrow.agent.LinuxTools { command, secs, workdir ->
+                linux.run(File(projectsRoot, name), if (storageReady) File("/storage") else null, command, secs, workdir)
+            } else null,
         )
         val llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL, effort = { settings.thinking })
         val guard = BudgetGuard(ledger, settings.limitUsd)
@@ -321,12 +331,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             guard = guard,
             approver = approver,
             model = { settings.model },
-            systemPrompt = Agent.defaultSystemPrompt(name, github = github),
+            systemPrompt = Agent.defaultSystemPrompt(name, github = github, linux = linux.installed),
             onUsage = onUsage,
         )
     }
 
-    private var subagents: SubagentTools? = null
 
     /** Runs on the agent's worker thread: shows the recording window and waits for the video. */
     private fun record(html: File, out: File, seconds: Int, fps: Int): dev.opencrow.agent.RecordResult = kotlinx.coroutines.runBlocking {
@@ -363,7 +372,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val outside = paths.any { !workspace.isInsideProject(it) }
         val auto = when (call.function.name) {
             "write_file", "edit_file", "write", "edit", "apply_patch" -> settings.autoApproveWrites && !outside
-            "run_shell", "bash" -> settings.autoApproveShell
+            "run_shell", "bash", "linux" -> settings.autoApproveShell
             "github_clone" -> settings.autoApproveWrites
             "fetch", "web_fetch" -> settings.autoApproveWrites && !outside
             "record_html" -> settings.autoApproveWrites
@@ -504,6 +513,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         "view_image", "read_image" -> "Looking at an image"
         "subagent" -> "Working with a subagent"
         "present" -> "Handing over files"
+        "linux" -> "Running in Linux"
         "record_html" -> "Recording a video"
         "github_api", "github_clone", "github_push" -> "Talking to GitHub"
         "create_plugin" -> "Creating a plugin"
@@ -559,6 +569,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** A previewed page saved a file: let the file list and chat notice it. */
     fun refreshAfterDownload() { notice = "Saved a download into this project's downloads folder. The agent can use it now." }
+
+    // ---------- Linux environment ----------
+
+    fun installLinux() {
+        if (linuxProgress != null) return
+        linuxProgress = "Starting…"
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching { linux.install { msg -> viewModelScope.launch(Dispatchers.Main) { linuxProgress = msg } } }
+            }
+            linuxProgress = null
+            linuxInstalled = linux.installed
+            linuxSize = withContext(Dispatchers.IO) { linux.sizeBytes() }
+            r.onFailure { error = "Linux setup failed: ${it.message}" }
+            r.onSuccess { notice = "Linux is ready. New chats get the linux tool (use Refresh tools for this chat)." }
+            if (!running) project?.let { n -> store?.let { agent = buildAgent(n, it) } }
+        }
+    }
+
+    fun removeLinux() {
+        if (running) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { linux.remove() }
+            linuxInstalled = false; linuxSize = 0
+            project?.let { n -> store?.let { agent = buildAgent(n, it) } }
+        }
+    }
+
+    fun refreshLinuxSize() { viewModelScope.launch { linuxSize = withContext(Dispatchers.IO) { linux.sizeBytes() } } }
 
     fun setModel(id: String) { if (!running) saveSettings(settings.copy(model = id), null) }
 

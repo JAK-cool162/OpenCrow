@@ -150,6 +150,8 @@ fun SettingsScreen(vm: MainViewModel) {
                 if (!granted) FilledTonalButton(onClick = { Permissions.request(activity, Perm.Storage) }) { Text("Allow all files access") }
             }
 
+            Section("Linux environment") { LinuxSection(vm) }
+
             Section("GitHub") { GitHubSection(vm) }
 
             Section("Plugins") { PluginsSection(vm) }
@@ -347,5 +349,36 @@ private fun GitHubSetup(vm: MainViewModel) {
         )
         Spacer(Modifier.padding(4.dp))
         Button(onClick = { err = vm.saveGitHubClientId(id) }, enabled = id.isNotBlank()) { Text("Save") }
+    }
+}
+
+@Composable
+private fun LinuxSection(vm: MainViewModel) {
+    androidx.compose.runtime.LaunchedEffect(vm.linuxInstalled) { if (vm.linuxInstalled) vm.refreshLinuxSize() }
+    val busy = vm.linuxProgress
+    when {
+        busy != null -> {
+            Text(busy, style = MaterialTheme.typography.bodyMedium)
+            LinearProgressIndicator(Modifier.fillMaxWidth().clip(CircleShape))
+        }
+        !vm.linux.supported -> Text(
+            "Not available on this phone (needs a 64-bit ARM processor).",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        vm.linuxInstalled -> {
+            Text("Alpine Linux ${vm.linux.version().orEmpty()} is installed · %.0f MB used".format(vm.linuxSize / 1_048_576.0), fontWeight = FontWeight.Medium)
+            Text(
+                "The agent installs what it needs with apk (ffmpeg, python3, nodejs, git…). Packages stay until you remove Linux.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = { vm.removeLinux() }) { Text("Remove Linux") }
+        }
+        else -> {
+            Text(
+                "A real Linux system for the agent: ffmpeg, Python, Node, git and thousands of other tools, installed only when a task needs them.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = { vm.installLinux() }) { Text("Install Linux (4 MB)") }
+        }
     }
 }

@@ -680,6 +680,7 @@ private fun toolInfo(call: ToolCall): Triple<ImageVector, String, String> {
         "glob" -> Triple(Icons.Outlined.Search, "Found", a?.s("pattern") ?: "")
         "grep" -> Triple(Icons.Outlined.Search, "Searched", a?.s("pattern") ?: "")
         "bash" -> Triple(Icons.Outlined.Build, "Ran", a?.s("command") ?: "")
+        "linux" -> Triple(Icons.Outlined.Build, "Linux", a?.s("command") ?: "")
         "web_fetch" -> Triple(Icons.Outlined.Search, if (a?.s("save_to") != null) "Downloaded" else "Fetched", a?.s("url") ?: "")
         "read_image" -> Triple(Icons.Outlined.Info, "Viewed", a?.s("file_path") ?: "")
         "record_html" -> Triple(Icons.Outlined.Create, "Recorded", a?.s("file_path") ?: "")
@@ -727,10 +728,10 @@ private fun ToolRow(vm: MainViewModel, call: ToolCall, result: String?) {
                     "write_file", "write" -> a?.s("content")?.let { CodeBlock((a.s("path") ?: a.s("file_path"))?.substringAfterLast('.') ?: "", it.take(6000)) }
                     "edit_file", "edit" -> MonoBox("- ${a?.s("old_string")}\n+ ${a?.s("new_string")}")
                     "apply_patch" -> CodeBlock("patch", a?.s("input").orEmpty().take(8000))
-                    "run_shell", "bash" -> MonoBox("$ ${a?.s("command")}\n\n${result.orEmpty()}")
+                    "run_shell", "bash", "linux" -> MonoBox("$ ${a?.s("command")}\n\n${result.orEmpty()}")
                     else -> Unit
                 }
-                if (call.function.name != "run_shell" && call.function.name != "bash") result?.let { MonoBox(it) }
+                if (call.function.name !in setOf("run_shell", "bash", "linux")) result?.let { MonoBox(it) }
             }
         }
     }
@@ -995,7 +996,7 @@ private fun ChoiceCard(title: String, desc: String, selected: Boolean, modifier:
 private fun ApprovalDialog(vm: MainViewModel, p: PendingApproval) {
     var always by remember { mutableStateOf(false) }
     val a = args(p.call)
-    val isShell = p.call.function.name == "run_shell" || p.call.function.name == "bash"
+    val isShell = p.call.function.name in setOf("run_shell", "bash", "linux")
     val title = when {
         isShell -> "Run this command?"
         p.call.function.name == "github_push" -> "Push to GitHub?"
@@ -1010,7 +1011,7 @@ private fun ApprovalDialog(vm: MainViewModel, p: PendingApproval) {
         else -> "Allow ${p.call.function.name}?"
     }
     val body = when (p.call.function.name) {
-        "run_shell", "bash" -> "$ " + (a?.s("command") ?: p.call.function.arguments)
+        "run_shell", "bash", "linux" -> "$ " + (a?.s("command") ?: p.call.function.arguments)
         "write" -> "${a?.s("file_path")}\n\n" + (a?.s("content") ?: "").take(1200)
         "edit" -> "${a?.s("file_path")}\n\n- ${a?.s("old_string")}\n+ ${a?.s("new_string")}".take(1500)
         "apply_patch" -> a?.s("input").orEmpty().take(3000)

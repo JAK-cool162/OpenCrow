@@ -138,7 +138,7 @@ class PluginTools(private val dir: File, private val workspace: Workspace) : Too
     companion object {
         private val NAME = Regex("[a-z][a-z0-9_]{1,39}")
         private val EMPTY_PARAMS = buildJsonObject { put("type", "object"); put("properties", buildJsonObject { }) }
-        val RESERVED = setOf("read_file", "write_file", "edit_file", "list_dir", "search", "run_shell", "create_plugin", "fetch", "view_image", "web_fetch", "read_image", "subagent", "present", "record_html") + GitHubTools.NAMES + CodingTools.NAMES
+        val RESERVED = setOf("read_file", "write_file", "edit_file", "list_dir", "search", "run_shell", "create_plugin", "fetch", "view_image", "web_fetch", "read_image", "subagent", "present", "record_html", "linux") + GitHubTools.NAMES + CodingTools.NAMES
 
         private val CREATE_DEF: JsonObject by lazy {
             AgentJson.parseToJsonElement(

@@ -137,9 +137,13 @@ class Workspace(
     }
 
     /** Runs a shell command in the project folder; [env] adds environment variables. */
-    fun runShell(command: String, timeoutSeconds: Int, env: Map<String, String> = emptyMap()): ToolResult {
-        val proc = ProcessBuilder(shell + command).directory(root).redirectErrorStream(true)
-            .apply { environment().putAll(env) }.start()
+    fun runShell(command: String, timeoutSeconds: Int, env: Map<String, String> = emptyMap()): ToolResult =
+        runProcess(shell + command, timeoutSeconds, env)
+
+    /** Runs any program with the same output capture, caps and [exit code: N] marker as the shell. */
+    fun runProcess(cmd: List<String>, timeoutSeconds: Int, env: Map<String, String> = emptyMap(), replaceEnv: Boolean = false): ToolResult {
+        val proc = ProcessBuilder(cmd).directory(root).redirectErrorStream(true)
+            .apply { if (replaceEnv) environment().clear(); environment().putAll(env) }.start()
         val out = StringBuilder()
         val reader = Thread {
             proc.inputStream.bufferedReader().use { r ->

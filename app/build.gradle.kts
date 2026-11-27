@@ -18,6 +18,15 @@ android {
         targetSdk = 36
         versionCode = buildNumber
         versionName = "0.3.$buildNumber"
+        // The Linux environment (proot) is built for 64-bit ARM phones only.
+        ndk { abiFilters += "arm64-v8a" }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     signingConfigs {
@@ -45,6 +54,8 @@ android {
 
     packaging {
         resources.excludes += setOf("META-INF/AL2.0", "META-INF/LGPL2.1", "META-INF/*.kotlin_module")
+        // Native programs must be extracted to disk so they can be run.
+        jniLibs.useLegacyPackaging = true
     }
 }
 
