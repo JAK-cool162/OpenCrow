@@ -92,6 +92,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -490,7 +491,7 @@ private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, 
         return
     }
     Column {
-        UserBubble(t.user.content.orEmpty())
+        UserBubble(t.user.content.orEmpty(), t.user.images.orEmpty())
         Spacer(Modifier.height(20.dp))
         var open by remember(t.ordinal) { mutableStateOf(false) }
         val expanded = open || live
@@ -540,17 +541,33 @@ private fun presented(steps: List<ChatMessage>, root: File?): List<Artifact> = s
 }.distinctBy { it.file.path }
 
 @Composable
-private fun UserBubble(text: String) {
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-        SelectionContainer {
+private fun UserBubble(text: String, images: List<String> = emptyList()) {
+    val shown = text.substringBefore("\n\n[Attached: ").let { if (it == "(image)" && images.isNotEmpty()) "" else it }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (images.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            images.forEach { DataUrlImage(it, Modifier.size(if (images.size == 1) 180.dp else 96.dp).clip(RoundedCornerShape(14.dp))) }
+        }
+        if (shown.isNotBlank()) SelectionContainer {
             Text(
-                text,
+                shown,
                 Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(20.dp)).background(Ds.bubble)
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 fontSize = 16.sp, lineHeight = 24.sp, color = Ds.labelPrimary,
             )
         }
     }
+}
+
+/** Decodes a data: URL image once and shows it cropped to the given box. */
+@Composable
+private fun DataUrlImage(url: String, modifier: Modifier) {
+    val bmp = remember(url.length, url.hashCode()) {
+        runCatching {
+            val bytes = android.util.Base64.decode(url.substringAfter(","), android.util.Base64.DEFAULT)
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    if (bmp != null) androidx.compose.foundation.Image(bmp, null, modifier, contentScale = androidx.compose.ui.layout.ContentScale.Crop)
 }
 
 /** "Completed in 3s ⌄" / shimmering "Working · 5s", with a hairline underneath. */
@@ -764,11 +781,31 @@ private fun StatusLine(vm: MainViewModel) {
 private fun Composer(vm: MainViewModel) {
     var input by remember { mutableStateOf("") }
     var modelMenu by remember { mutableStateOf(false) }
-    val canSend = input.isNotBlank() && !vm.running
+    val canSend = (input.isNotBlank() || vm.pendingImages.isNotEmpty()) && !vm.running && !vm.addingImages
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(4),
+    ) { uris -> vm.addImages(uris) }
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp).animateContentSize(tween(160)).clip(RoundedCornerShape(28.dp)).background(Ds.input)
             .border(0.5.dp, Ds.borderL2, RoundedCornerShape(28.dp)).padding(top = 8.dp),
     ) {
+        if (vm.pendingImages.isNotEmpty() || vm.addingImages) Row(
+            Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            vm.pendingImages.forEach { p ->
+                Box {
+                    DataUrlImage(p.dataUrl, Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)))
+                    Box(
+                        Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).clip(CircleShape).background(Color(0xAA000000))
+                            .clickable { vm.removePendingImage(p) },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("\u2715", fontSize = 11.sp, color = Color.White) }
+                }
+            }
+            if (vm.addingImages) Box(Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(Ds.layer3), contentAlignment = Alignment.Center) {
+                Text("…", color = Ds.labelTertiary)
+            }
+        }
         Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 18.dp, vertical = 8.dp)) {
             if (input.isEmpty()) Text("Message or run a task…", fontSize = 16.sp, color = Ds.labelCaption)
             BasicTextField(
@@ -778,6 +815,13 @@ private fun Composer(vm: MainViewModel) {
             )
         }
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.padding(end = 8.dp).size(34.dp).clip(CircleShape).background(Ds.selector)
+                    .clickable(enabled = !vm.running && vm.pendingImages.size < 4) {
+                        picker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Outlined.Add, "Add images", Modifier.size(18.dp), tint = Ds.labelSecondary) }
             Row(
                 Modifier.clip(RoundedCornerShape(999.dp)).background(Ds.selector).clickable(enabled = !vm.running) { modelMenu = true }
                     .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),

@@ -203,4 +203,15 @@ class AgentTest {
         assertEquals(1, calls)
         assertTrue(events.any { it is AgentEvent.Failed && it.message.contains("API key") })
     }
+
+    @Test fun userImagesAreSentAsContentPartsAndStayInTheHistory() {
+        val dir = tmp.newFolder()
+        val llm = FakeLlm(assistant("I see a crow."), assistant("Still the crow."))
+        val a = agent(dir, llm)
+        runBlocking { a.send("what is this?", listOf("data:image/jpeg;base64,AAAA")) {} }
+        runTurn(a, "and now?")
+        val first = llm.requests[0].last { it.contains("\"user\"") }
+        assertEquals("""{"role":"user","content":[{"type":"text","text":"what is this?"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,AAAA"}}]}""", first)
+        assertEquals(first, llm.requests[1][1]) // repeated unchanged in the next request: stays cached
+    }
 }

@@ -78,14 +78,15 @@ class Agent(
 
     fun stop() { cancel?.cancel() }
 
-    suspend fun send(userText: String, emit: (AgentEvent) -> Unit) = withContext(Dispatchers.IO) {
+    /** Sends one user message; [images] are data URLs shown to the model with it. */
+    suspend fun send(userText: String, images: List<String> = emptyList(), emit: (AgentEvent) -> Unit) = withContext(Dispatchers.IO) {
         val token = CancelToken()
         cancel = token
         try {
             repairInterruptedToolRound()
             chatTools()
             if (store.messages().isEmpty()) store.append(ChatMessage.system(systemPrompt))
-            store.append(ChatMessage.user(userText))
+            store.append(ChatMessage.user(userText).copy(images = images.ifEmpty { null }))
             loop(token, emit)
         } finally {
             cancel = null

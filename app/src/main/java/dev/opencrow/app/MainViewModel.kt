@@ -382,16 +382,57 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pending?.answer?.complete(ok)
     }
 
+    /** Images picked for the next message: saved in the project and encoded for the model. */
+    data class PendingImage(val file: File, val dataUrl: String)
+    val pendingImages = mutableStateListOf<PendingImage>()
+    var addingImages by mutableStateOf(false); private set
+
+    fun addImages(uris: List<android.net.Uri>) {
+        val root = workspaceDir ?: return
+        if (uris.isEmpty()) return
+        addingImages = true
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                uris.take(4 - pendingImages.size).mapNotNull { uri ->
+                    runCatching {
+                        val dir = File(root, "attachments").apply { mkdirs() }
+                        val name = (uri.lastPathSegment?.substringAfterLast('/')?.replace(Regex("[^A-Za-z0-9._-]"), "_") ?: "image")
+                            .let { if (it.contains('.')) it else "$it.jpg" }
+                        var f = File(dir, name); var n = 1
+                        while (f.exists()) f = File(dir, "${File(name).nameWithoutExtension}-${n++}.${File(name).extension}")
+                        ctx.contentResolver.openInputStream(uri)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
+                        val img = AndroidImageEncoder.encode(f) ?: return@runCatching null
+                        PendingImage(f, "data:${img.mime};base64," + android.util.Base64.encodeToString(img.bytes, android.util.Base64.NO_WRAP))
+                    }.getOrNull()
+                }
+            }
+            pendingImages += added
+            if (added.size < uris.size) notice = "Some images couldn't be added (at most 4, as JPEG, PNG, GIF or WebP)."
+            addingImages = false
+        }
+    }
+
+    fun removePendingImage(p: PendingImage) { pendingImages.remove(p) }
+
     fun send(text: String) {
         val a = agent ?: return
         val s = store ?: return
-        if (text.isBlank() || running) return
+        if ((text.isBlank() && pendingImages.isEmpty()) || running || addingImages) return
         if (!hasApiKey) { error = "Add your DeepSeek API key in Settings first."; return }
+        if (pendingImages.isNotEmpty() && settings.model != DeepSeekPricing.FLASH) {
+            error = "DeepSeek V4 Pro can't see images. Switch to Flash in the model menu to send them."
+            return
+        }
+        val images = pendingImages.toList()
+        val root = workspaceDir
+        // Say where the files are, so the agent can also work with them (edit, put in a page, record...).
+        val note = if (images.isEmpty()) "" else "\n\n[Attached: " + images.joinToString(", ") { root?.let { r -> it.file.relativeTo(r).path } ?: it.file.name } + "]"
+        pendingImages.clear()
         running = true; error = null; notice = null; streamingText = ""; streamingReasoning = ""; activity = "Thinking"
         turnStartedAt = System.currentTimeMillis()
         AgentService.start(ctx, "Working on ${project ?: "your project"}")
         viewModelScope.launch {
-            a.send(text.trim()) { e -> viewModelScope.launch(Dispatchers.Main) { onEvent(e, s) } }
+            a.send(text.trim().ifEmpty { "(image)" } + note, images.map { it.dataUrl }) { e -> viewModelScope.launch(Dispatchers.Main) { onEvent(e, s) } }
         }
     }
 
