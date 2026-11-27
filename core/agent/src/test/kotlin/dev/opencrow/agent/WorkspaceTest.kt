@@ -52,7 +52,7 @@ class WorkspaceTest {
         val r = w.run("run_shell", """{"command":"echo hi > f.txt && cat f.txt"}""")
         assertFalse(r.text, r.isError)
         assertTrue(r.text.startsWith("hi"))
-        assertTrue(r.text.endsWith("[exit code 0]"))
+        assertTrue(r.text.endsWith("[exit code: 0]"))
         assertTrue(w.run("run_shell", """{"command":"exit 3"}""").isError)
     }
 

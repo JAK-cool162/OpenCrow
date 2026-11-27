@@ -37,11 +37,13 @@ class Toolbox(private val providers: List<ToolProvider>) {
 internal fun JsonObject.toolName(): String? =
     (this["function"] as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
 
-/** Built-in file and shell tools, as a provider. */
-class WorkspaceTools(private val workspace: Workspace) : ToolProvider {
-    private val defs = Workspace.DEFINITIONS.map { it.jsonObject }
-    private val names = defs.mapNotNull { it.toolName() }.toSet()
-    override fun definitions() = defs
+/**
+ * The first tool set (read_file, write_file, edit_file, list_dir, search, run_shell). Not offered
+ * to new chats any more ([CodingTools] replaced it), but still runs for chats that started with it.
+ */
+class LegacyWorkspaceTools(private val workspace: Workspace) : ToolProvider {
+    private val names = Workspace.DEFINITIONS.mapNotNull { it.jsonObject.toolName() }.toSet()
+    override fun definitions() = emptyList<JsonObject>()
     override fun handles(name: String) = name in names
     override fun isReadOnly(name: String, args: JsonObject) = name in Workspace.READ_ONLY
     override fun run(name: String, argumentsJson: String) = workspace.run(name, argumentsJson)

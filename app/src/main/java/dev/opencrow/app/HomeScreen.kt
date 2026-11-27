@@ -631,6 +631,15 @@ private fun toolInfo(call: ToolCall): Triple<ImageVector, String, String> {
         "list_dir" -> Triple(Icons.AutoMirrored.Outlined.List, "Listed", a?.s("path") ?: ".")
         "search" -> Triple(Icons.Outlined.Search, "Searched", a?.s("pattern") ?: "")
         "run_shell" -> Triple(Icons.Outlined.Build, "Ran", a?.s("command") ?: "")
+        "read" -> Triple(Icons.Outlined.Info, "Read", a?.s("file_path") ?: "")
+        "write" -> Triple(Icons.Outlined.Create, "Wrote", a?.s("file_path") ?: "")
+        "edit" -> Triple(Icons.Outlined.Edit, "Edited", a?.s("file_path") ?: "")
+        "apply_patch" -> Triple(Icons.Outlined.Edit, "Patched", patchFiles(a?.s("input")).joinToString(", "))
+        "glob" -> Triple(Icons.Outlined.Search, "Found", a?.s("pattern") ?: "")
+        "grep" -> Triple(Icons.Outlined.Search, "Searched", a?.s("pattern") ?: "")
+        "bash" -> Triple(Icons.Outlined.Build, "Ran", a?.s("command") ?: "")
+        "web_fetch" -> Triple(Icons.Outlined.Search, if (a?.s("save_to") != null) "Downloaded" else "Fetched", a?.s("url") ?: "")
+        "read_image" -> Triple(Icons.Outlined.Info, "Viewed", a?.s("file_path") ?: "")
         "github_api" -> Triple(Icons.Outlined.Share, "GitHub", "${a?.s("method") ?: "GET"} ${a?.s("path").orEmpty()}")
         "github_clone" -> Triple(Icons.Outlined.Share, "Cloned", a?.s("repo") ?: "")
         "github_push" -> Triple(Icons.Outlined.Share, "Pushed to", "${a?.s("repo").orEmpty()}:${a?.s("branch").orEmpty()}")
@@ -646,7 +655,7 @@ private fun toolInfo(call: ToolCall): Triple<ImageVector, String, String> {
 private fun ToolRow(vm: MainViewModel, call: ToolCall, result: String?) {
     var open by remember { mutableStateOf(false) }
     val (icon, verb, target) = toolInfo(call)
-    val failed = result != null && (result.startsWith("Error") || result.contains("declined") || Regex("\\[exit code [1-9]").containsMatchIn(result))
+    val failed = result != null && (result.startsWith("Error") || result.contains("declined") || Regex("\\[exit code:? [1-9]").containsMatchIn(result))
     Column(Modifier.fillMaxWidth().quietClick { open = !open }) {
         ProcessRow(glyph = { Icon(icon, null, Modifier.size(14.dp), tint = Ds.labelTertiary) }) {
             Text(verb, fontSize = 13.sp, color = Ds.labelTertiary)
@@ -654,7 +663,7 @@ private fun ToolRow(vm: MainViewModel, call: ToolCall, result: String?) {
                 target.lineSequence().firstOrNull().orEmpty(), Modifier.weight(1f).padding(start = 6.dp),
                 fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = Ds.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            val htmlPath = target.takeIf { (call.function.name == "write_file" || call.function.name == "edit_file") && (it.endsWith(".html", true) || it.endsWith(".htm", true)) }
+            val htmlPath = target.takeIf { call.function.name in setOf("write_file", "edit_file", "write", "edit") && (it.endsWith(".html", true) || it.endsWith(".htm", true)) }
             when {
                 result == null -> Box(Modifier.size(6.dp).background(Ds.accent, CircleShape))
                 failed -> Text("failed", fontSize = 12.sp, color = Ds.error)
@@ -671,12 +680,13 @@ private fun ToolRow(vm: MainViewModel, call: ToolCall, result: String?) {
             Column(Modifier.padding(start = 22.dp, top = 4.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val a = args(call)
                 when (call.function.name) {
-                    "write_file" -> a?.s("content")?.let { CodeBlock(a.s("path")?.substringAfterLast('.') ?: "", it.take(6000)) }
-                    "edit_file" -> MonoBox("- ${a?.s("old_string")}\n+ ${a?.s("new_string")}")
-                    "run_shell" -> MonoBox("$ ${a?.s("command")}\n\n${result.orEmpty()}")
+                    "write_file", "write" -> a?.s("content")?.let { CodeBlock((a.s("path") ?: a.s("file_path"))?.substringAfterLast('.') ?: "", it.take(6000)) }
+                    "edit_file", "edit" -> MonoBox("- ${a?.s("old_string")}\n+ ${a?.s("new_string")}")
+                    "apply_patch" -> CodeBlock("patch", a?.s("input").orEmpty().take(8000))
+                    "run_shell", "bash" -> MonoBox("$ ${a?.s("command")}\n\n${result.orEmpty()}")
                     else -> Unit
                 }
-                if (call.function.name != "run_shell") result?.let { MonoBox(it) }
+                if (call.function.name != "run_shell" && call.function.name != "bash") result?.let { MonoBox(it) }
             }
         }
     }
@@ -904,7 +914,7 @@ private fun ChoiceCard(title: String, desc: String, selected: Boolean, modifier:
 private fun ApprovalDialog(vm: MainViewModel, p: PendingApproval) {
     var always by remember { mutableStateOf(false) }
     val a = args(p.call)
-    val isShell = p.call.function.name == "run_shell"
+    val isShell = p.call.function.name == "run_shell" || p.call.function.name == "bash"
     val title = when {
         isShell -> "Run this command?"
         p.call.function.name == "github_push" -> "Push to GitHub?"
@@ -913,11 +923,17 @@ private fun ApprovalDialog(vm: MainViewModel, p: PendingApproval) {
         p.call.function.name == "create_plugin" -> "Install this plugin?"
         p.call.function.name == "fetch" -> "Save a download outside the project?"
         p.outsideProject -> "Change a file outside the project?"
-        p.call.function.name !in setOf("write_file", "edit_file") -> "Run plugin ${p.call.function.name}?"
+        p.call.function.name == "apply_patch" -> "Apply this patch?"
+        p.call.function.name == "web_fetch" -> "Save a download outside the project?"
+        p.call.function.name !in setOf("write_file", "edit_file", "write", "edit") -> "Run plugin ${p.call.function.name}?"
         else -> "Allow ${p.call.function.name}?"
     }
     val body = when (p.call.function.name) {
-        "run_shell" -> "$ " + (a?.s("command") ?: p.call.function.arguments)
+        "run_shell", "bash" -> "$ " + (a?.s("command") ?: p.call.function.arguments)
+        "write" -> "${a?.s("file_path")}\n\n" + (a?.s("content") ?: "").take(1200)
+        "edit" -> "${a?.s("file_path")}\n\n- ${a?.s("old_string")}\n+ ${a?.s("new_string")}".take(1500)
+        "apply_patch" -> a?.s("input").orEmpty().take(3000)
+        "web_fetch" -> "Download ${a?.s("url")}\nto ${a?.s("save_to")}"
         "write_file" -> "${a?.s("path")}\n\n" + (a?.s("content") ?: "").take(1200)
         "edit_file" -> "${a?.s("path")}\n\n- ${a?.s("old_string")}\n+ ${a?.s("new_string")}".take(1500)
         "github_api" -> "${a?.s("method") ?: "GET"} ${a?.s("path")}" + (a?.get("body")?.let { "\n\n$it" } ?: "")
@@ -959,3 +975,7 @@ private fun PeakBadge() {
         )
     }
 }
+
+/** Files an apply_patch touches, for its one-line label. */
+private fun patchFiles(patch: String?): List<String> =
+    Regex("(?m)^\\*\\*\\* (?:Add File|Update File|Delete File): (.+)$").findAll(patch.orEmpty()).map { it.groupValues[1].trim() }.toList()

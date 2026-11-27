@@ -327,16 +327,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- chat ----------
 
     private suspend fun approve(call: ToolCall, workspace: Workspace): Boolean {
-        val path = runCatching {
-            val a = Json.parseToJsonElement(call.function.arguments).jsonObject
-            (a["path"] ?: a["save_to"])?.jsonPrimitive?.contentOrNull
-        }.getOrNull()
-        val outside = path != null && !workspace.isInsideProject(path)
+        val args = runCatching { Json.parseToJsonElement(call.function.arguments).jsonObject }.getOrNull()
+        // Every path the call writes to; apply_patch can name several.
+        val paths = buildList {
+            listOf("file_path", "path", "save_to").forEach { k -> args?.get(k)?.jsonPrimitive?.contentOrNull?.let(::add) }
+            if (call.function.name == "apply_patch") {
+                val patch = args?.get("input")?.jsonPrimitive?.contentOrNull.orEmpty()
+                Regex("(?m)^\\*\\*\\* (?:Add File|Update File|Delete File|Move to): (.+)$").findAll(patch).forEach { add(it.groupValues[1].trim()) }
+            }
+        }
+        val outside = paths.any { !workspace.isInsideProject(it) }
         val auto = when (call.function.name) {
-            "write_file", "edit_file" -> settings.autoApproveWrites && !outside
-            "run_shell" -> settings.autoApproveShell
+            "write_file", "edit_file", "write", "edit", "apply_patch" -> settings.autoApproveWrites && !outside
+            "run_shell", "bash" -> settings.autoApproveShell
             "github_clone" -> settings.autoApproveWrites
-            "fetch" -> settings.autoApproveWrites && !outside
+            "fetch", "web_fetch" -> settings.autoApproveWrites && !outside
             // Changes GitHub or installs code: always ask.
             "github_api", "github_push", "create_plugin" -> false
             // Plugins are shell scripts: same rule as shell commands.
@@ -415,14 +420,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun toolLabel(name: String) = when (name) {
-        "read_file" -> "Reading a file"
-        "write_file" -> "Writing a file"
-        "edit_file" -> "Editing a file"
-        "list_dir" -> "Listing files"
-        "search" -> "Searching"
-        "run_shell" -> "Running a command"
-        "fetch" -> "Fetching from the web"
-        "view_image" -> "Looking at an image"
+        "read_file", "read" -> "Reading a file"
+        "write_file", "write" -> "Writing a file"
+        "edit_file", "edit" -> "Editing a file"
+        "apply_patch" -> "Applying changes"
+        "list_dir", "glob" -> "Finding files"
+        "search", "grep" -> "Searching"
+        "run_shell", "bash" -> "Running a command"
+        "fetch", "web_fetch" -> "Fetching from the web"
+        "view_image", "read_image" -> "Looking at an image"
         "subagent" -> "Working with a subagent"
         "github_api", "github_clone", "github_push" -> "Talking to GitHub"
         "create_plugin" -> "Creating a plugin"

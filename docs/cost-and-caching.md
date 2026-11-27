@@ -83,6 +83,15 @@ and edits instead of rewrites.
 DSH's trimming and summarising only start near 80% of the context window (~800K tokens on
 a 1M-token model), so they don't affect the cost of normal chats.
 
+## Tools that save output
+
+New chats get DeepSeek Harness's tool set, with the same names, parameters and result
+formats (`read`, `write`, `edit`, `apply_patch`, `glob`, `grep`, `bash`, `web_fetch`,
+`read_image`) and the same one-line guidance per tool. `apply_patch` changes several files
+and separated places in one call, sending only the changed lines plus context; `grep` and
+`glob` replace exploratory shell commands. Older chats keep the tools they started with
+so their cache stays warm.
+
 ## Not yet done
 
 - Compaction for very long chats (currently the full history is sent; DeepSeek's

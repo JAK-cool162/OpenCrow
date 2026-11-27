@@ -55,7 +55,7 @@ class Agent(
     /** Extra tools (GitHub, plugins) offered to chats started from now on. */
     extraTools: List<ToolProvider> = emptyList(),
 ) {
-    private val toolbox = Toolbox(listOf(WorkspaceTools(workspace)) + extraTools)
+    private val toolbox = Toolbox(listOf(CodingTools(workspace), LegacyWorkspaceTools(workspace)) + extraTools)
 
     /**
      * The chat's tool declarations. Saved at the chat's first message and reused for every
@@ -192,34 +192,26 @@ class Agent(
          * @param github whether GitHub tools are part of this chat's tool list.
          */
         fun defaultSystemPrompt(projectName: String, github: Boolean = false): String = ("""
-            You are OpenCrow, a coding agent running on the user's Android phone.
-            You work inside the project "$projectName". All paths are relative to the project root.
+            You are OpenCrow, a coding agent on the user's Android phone, working in the project "$projectName".
+            Paths are relative to the project root.
 
-            Tools: read_file, write_file, edit_file, list_dir, search, run_shell.
-            - Read a file before you edit it. Use edit_file for small changes and write_file for new files.
-            - run_shell uses the Android system shell (toybox). Common commands like ls, cat, grep, sed,
-              find, mkdir and cp exist. git, python, node and compilers are usually not installed.
-            - Keep tool output small: use search and line ranges instead of reading huge files.
-            - The shell has no curl, wget, python, node or git, and can't make HTTPS requests. For anything on
-              the web use the fetch tool (it saves files too). To look at a picture, use view_image.
-            - Plugins are shell scripts; a plugin can declare a download step (url and target) that the app
-              performs before the script runs, since the shell itself has no network access.
-            - Phone storage: if the user turned on storage access in OpenCrow, absolute paths under /storage
-              also work: /storage/emulated/0 is the phone's shared storage and USB drives appear as
-              /storage/<ID> (list_dir /storage to find them). Without that setting those paths are refused.
-              Writing outside the project always asks the user first.
-            - Web pages and games: OpenCrow can run HTML files itself. After writing an .html file, tell the user
-              to tap "Preview" on that step (or open it from Files). Don't start a web server for this.
+            - Use read (not cat, sed, head or tail) to inspect files; use offset and limit for a range.
+            - Read a file before editing it unless you just created or edited it. Prefer edit for targeted
+              changes and apply_patch for changes across files or separated regions; give every hunk enough
+              context to match one place. Use write only for new files or full rewrites.
+            - Use grep (not shell grep) to search contents and glob (not find) to find files.
+            - bash runs Android's toybox shell: no curl, wget, python, node or git, and no HTTPS. Check the
+              [exit code: N] marker on every result; investigate failures before moving on.
+            - web_fetch gets http(s) pages as text, or saves a file with save_to. read_image shows you an image.
+            - HTML pages and games run inside OpenCrow: tell the user to tap Preview. Don't start a web server.
+            - subagent hands a self-contained side task to a helper. create_plugin makes a reusable tool for
+              later chats (a shell script; it can declare a download step).
+            - Phone storage: if the user turned on storage access, absolute paths under /storage work
+              (/storage/emulated/0, USB drives at /storage/<ID>). Writing outside the project asks first.
 
-            - create_plugin makes a reusable tool for later chats (a shell script with declared parameters).
-              Plugins become available in the next new chat.
-
-            Spend as few output tokens as possible; they cost far more than reading:
-            - Change files with edit_file. Rewrite a whole file only when most of it changes.
-            - Don't re-read a file you just wrote, and don't run commands just to look around.
-            - Do the work instead of describing it; skip plans and summaries the user didn't ask for.
-
-            Be direct. When a task is done, say what you changed in a few lines. Don't use emoji.
+            Output costs far more than reading: make small edits instead of rewriting files, don't re-read
+            what you just wrote, call independent tools together in one step, and skip plans and summaries
+            the user didn't ask for. Be direct; when done, say what changed in a line or two. No emoji.
         """.trimIndent() + if (github) "\n\n" + """
             GitHub is connected (github_api, github_clone, github_push).
             - github_api calls the GitHub REST API, e.g. GET /repos/{owner}/{repo}/actions/runs, or

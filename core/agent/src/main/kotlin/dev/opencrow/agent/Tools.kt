@@ -66,6 +66,9 @@ class Workspace(
 
     private fun isUnder(f: File, dir: File) = f == dir || f.path.startsWith(dir.path.trimEnd(File.separatorChar) + File.separator)
 
+    /** How a file is shown to the model: relative inside the project, absolute outside. */
+    fun display(f: File): String = rel(f)
+
     private fun rel(f: File): String = when {
         f == root -> "."
         isUnder(f, root) -> f.relativeTo(root).path
@@ -152,7 +155,7 @@ class Workspace(
         if (!finished) proc.destroyForcibly()
         reader.join(2_000)
         val text = synchronized(out) { out.toString() }
-        val status = if (finished) "exit code ${proc.exitValue()}" else "killed after ${timeoutSeconds}s timeout"
+        val status = if (finished) "exit code: ${proc.exitValue()}" else "killed after ${timeoutSeconds}s timeout"
         return ToolResult("${capHeadTail(text).ifEmpty { "(no output)" }}\n[$status]", isError = !finished || proc.exitValue() != 0)
     }
 

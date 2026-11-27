@@ -51,17 +51,17 @@ class WebTools(
 ) : ToolProvider {
 
     override fun definitions(): List<JsonObject> = DEFS
-    override fun handles(name: String) = name == "fetch" || name == "view_image"
+    override fun handles(name: String) = name in setOf("web_fetch", "read_image", "fetch", "view_image")
     override fun isReadOnly(name: String, args: JsonObject) =
-        name == "view_image" || (name == "fetch" && args["save_to"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())
+        name == "read_image" || name == "view_image" || args["save_to"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
 
     override fun run(name: String, argumentsJson: String): ToolResult {
         val args = runCatching { AgentJson.parseToJsonElement(argumentsJson).jsonObject }
             .getOrElse { return ToolResult("Error: arguments are not valid JSON", true) }
         return try {
             when (name) {
-                "fetch" -> fetch(args)
-                "view_image" -> viewImage(args)
+                "web_fetch", "fetch" -> fetch(args)
+                "read_image", "view_image" -> viewImage(args)
                 else -> ToolResult("Error: unknown tool $name", true)
             }
         } catch (e: Exception) {
@@ -91,7 +91,7 @@ class WebTools(
 
     private fun viewImage(args: JsonObject): ToolResult {
         if (!visionAvailable()) return ToolResult("Error: the current model can't see images. Ask the user to switch to DeepSeek Flash.", true)
-        val path = args["path"]?.jsonPrimitive?.contentOrNull ?: return ToolResult("Error: missing 'path'", true)
+        val path = (args["file_path"] ?: args["path"])?.jsonPrimitive?.contentOrNull ?: return ToolResult("Error: missing 'file_path'", true)
         val file = workspace.resolve(path)
         if (!file.isFile) return ToolResult("Error: not a file: $path", true)
         val img = encoder.encode(file) ?: return ToolResult("Error: $path isn't a JPEG, PNG, GIF or WebP image, or it's too large", true)
@@ -105,8 +105,8 @@ class WebTools(
             AgentJson.parseToJsonElement(
                 """
                 [
-                 {"type":"function","function":{"name":"fetch","description":"GET an http(s) URL. Returns the page as readable text, or saves the response to a project file with save_to (use that for images and other binary files).","parameters":{"type":"object","properties":{"url":{"type":"string"},"save_to":{"type":"string","description":"Project path to save the response to"},"max_chars":{"type":"integer","description":"Text to return (default 20000)"}},"required":["url"]}}},
-                 {"type":"function","function":{"name":"view_image","description":"Look at an image file (JPEG, PNG, GIF, WebP). The image is shown to you in the result.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}
+                 {"type":"function","function":{"name":"web_fetch","description":"Fetch the content of a specific HTTP(S) URL and return it decoded to text, or save it to a project file with save_to (for images and other binary files).","parameters":{"type":"object","properties":{"url":{"type":"string","description":"The HTTP(S) URL to fetch."},"save_to":{"type":"string","description":"Project path to save the response to instead of returning text."},"max_chars":{"type":"integer","description":"Text to return (default 20000)."}},"required":["url"]}}},
+                 {"type":"function","function":{"name":"read_image","description":"Read a PNG/JPEG/WebP/GIF file and return the image itself. Large images are downscaled automatically; don't create thumbnails to inspect an image.","parameters":{"type":"object","properties":{"file_path":{"type":"string","description":"Path to the image file."}},"required":["file_path"]}}}
                 ]
                 """.trimIndent(),
             ).jsonArray.map { it.jsonObject }
