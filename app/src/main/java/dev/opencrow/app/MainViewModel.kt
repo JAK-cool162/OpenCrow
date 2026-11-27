@@ -37,6 +37,9 @@ data class PendingApproval(val call: ToolCall, val outsideProject: Boolean, val 
 
 data class CostSummary(val usage: Usage, val costUsd: Double, val uncachedUsd: Double)
 
+/** What one turn (a user message and all the requests it caused) cost. */
+data class TurnUsage(val seconds: Long, val usage: Usage, val costUsd: Double, val requests: Int)
+
 data class ChatStats(val turns: Int, val steps: Int, val tokens: Long, val hitRate: Double?, val costUsd: Double)
 
 sealed interface UpdateState {
@@ -79,8 +82,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var update by mutableStateOf<UpdateState>(UpdateState.Idle); private set
     /** When the running turn started (epoch ms), for the live "Working · 5s" header. */
     var turnStartedAt by mutableStateOf(0L); private set
-    /** Seconds each finished turn took, keyed by the turn's user-message ordinal (0-based). */
-    val durations = mutableStateMapOf<Int, Long>()
+    /** Time and cost of each turn, keyed by the turn's user-message ordinal (0-based). */
+    val turnUsage = mutableStateMapOf<Int, TurnUsage>()
     var appVisible = true
 
     private var ledger = CostLedger()
@@ -150,7 +153,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         agent = buildAgent(name, s)
         messages.clear(); messages += s.messages()
         streamingText = ""; streamingReasoning = ""; error = null; notice = null; activity = null
-        loadDurations(name)
+        loadTurnUsage(name)
         refreshChatStats()
         screen = Screen.Chat
     }
@@ -161,7 +164,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         })
         return Agent(
             store = s,
-            llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL),
+            llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL, effort = { settings.thinking }),
             workspace = workspace,
             ledger = ledger,
             guard = BudgetGuard(ledger, settings.limitUsd),
@@ -214,7 +217,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             is AgentEvent.ReasoningDelta -> { streamingReasoning += e.text; if (streamingText.isEmpty()) activity = "Thinking" }
             is AgentEvent.ToolStarted -> { syncMessages(s); activity = toolLabel(e.name) }
             is AgentEvent.ToolFinished -> { syncMessages(s); activity = "Thinking" }
-            is AgentEvent.StepCompleted -> { syncMessages(s); refreshCost(); refreshChatStats() }
+            is AgentEvent.StepCompleted -> {
+                val ordinal = (messages.count { it.role == "user" } - 1).coerceAtLeast(0)
+                val prev = turnUsage[ordinal]
+                turnUsage[ordinal] = TurnUsage(
+                    seconds = (System.currentTimeMillis() - turnStartedAt) / 1000,
+                    usage = (prev?.usage ?: Usage.ZERO) + e.record.usage,
+                    costUsd = (prev?.costUsd ?: 0.0) + e.record.costUsd,
+                    requests = (prev?.requests ?: 0) + 1,
+                )
+                syncMessages(s); refreshCost(); refreshChatStats()
+            }
             is AgentEvent.Retrying -> {
                 streamingText = ""; streamingReasoning = ""
                 activity = "Connection dropped, retrying (${e.attempt}/${e.maxAttempts})"
@@ -229,8 +242,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 syncMessages(s, force = true)
                 val ordinal = messages.count { it.role == "user" } - 1
                 if (ordinal >= 0) {
-                    durations[ordinal] = ((System.currentTimeMillis() - turnStartedAt) / 1000).coerceAtLeast(1)
-                    project?.let { saveDurations(it) }
+                    val secs = ((System.currentTimeMillis() - turnStartedAt) / 1000).coerceAtLeast(1)
+                    turnUsage[ordinal] = (turnUsage[ordinal] ?: TurnUsage(0, Usage.ZERO, 0.0, 0)).copy(seconds = secs)
+                    project?.let { saveTurnUsage(it) }
                 }
                 running = false; activity = null; streamingText = ""; streamingReasoning = ""
                 refreshChatStats()
@@ -266,23 +280,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (running) return
         val name = project ?: return
         store?.reset()
-        durationsFile(name).delete()
+        turnsFile(name).delete()
         openProject(name)
     }
 
-    private fun durationsFile(name: String) = File(File(conversationsRoot, name), "durations.csv")
+    /** `ordinal,seconds,hit,miss,output,costUsd,requests` per line. */
+    private fun turnsFile(name: String) = File(File(conversationsRoot, name), "turns.csv")
 
-    private fun loadDurations(name: String) {
-        durations.clear()
-        durationsFile(name).takeIf { it.exists() }?.readLines()?.forEach { line ->
+    private fun loadTurnUsage(name: String) {
+        turnUsage.clear()
+        turnsFile(name).takeIf { it.exists() }?.readLines()?.forEach { line ->
             val p = line.split(',')
-            if (p.size == 2) p[0].toIntOrNull()?.let { k -> p[1].toLongOrNull()?.let { v -> durations[k] = v } }
+            if (p.size == 7) runCatching {
+                turnUsage[p[0].toInt()] = TurnUsage(p[1].toLong(), Usage(p[2].toLong(), p[3].toLong(), p[4].toLong()), p[5].toDouble(), p[6].toInt())
+            }
         }
     }
 
-    private fun saveDurations(name: String) {
-        runCatching { durationsFile(name).writeText(durations.entries.sortedBy { it.key }.joinToString("") { "${it.key},${it.value}\n" }) }
+    private fun saveTurnUsage(name: String) {
+        runCatching {
+            turnsFile(name).writeText(turnUsage.entries.sortedBy { it.key }.joinToString("") { (k, t) ->
+                "$k,${t.seconds},${t.usage.cacheHitTokens},${t.usage.cacheMissTokens},${t.usage.outputTokens},${t.costUsd},${t.requests}\n"
+            })
+        }
     }
+
+    fun setThinking(level: String) { if (!running) saveSettings(settings.copy(thinking = level), null) }
 
     fun setModel(id: String) { if (!running) saveSettings(settings.copy(model = id), null) }
 

@@ -134,11 +134,36 @@ class AgentTest {
         assertTrue(events.any { it is AgentEvent.Failed && it.message.contains("Spending limit") })
     }
 
-    @Test fun reasoningIsOnlyResentWithToolCalls() {
+    @Test fun reasoningIsAlwaysSentBack() {
+        // DeepSeek concatenates past reasoning into the context when tools are present, and caches
+        // up to the end of the model's output: dropping it would break the prefix at that message.
         val withTools = ChatMessage("assistant", "", reasoningContent = "think", toolCalls = listOf(ToolCall("c", function = FunctionCall("list_dir", "{}"))))
         val plain = ChatMessage("assistant", "answer", reasoningContent = "think")
-        assertTrue(RequestBody.wireMessage(withTools).contains("reasoning_content"))
-        assertFalse(RequestBody.wireMessage(plain).contains("reasoning_content"))
+        assertTrue(RequestBody.wireMessage(withTools).contains("\"reasoning_content\":\"think\""))
+        assertTrue(RequestBody.wireMessage(plain).contains("\"reasoning_content\":\"think\""))
+    }
+
+    @Test fun nextRequestRepeatsTheModelsWholeOutput() {
+        // Request N+1 must start with request N's messages followed by the reply exactly as generated.
+        val dir = tmp.newFolder()
+        val reply = ChatMessage("assistant", "hello", reasoningContent = "user greeted me")
+        val llm = FakeLlm(reply, assistant("second"))
+        val a = agent(dir, llm)
+        runTurn(a, "hi")
+        runTurn(a, "again")
+        val second = llm.requests[1]
+        assertEquals(RequestBody.wireMessage(reply), second[2])
+    }
+
+    @Test fun thinkingLevelGoesOutsideMessages() {
+        val msgs = listOf(ChatMessage.user("hi"))
+        val off = RequestBody.build("m", msgs, Workspace.DEFINITIONS, effort = "off")
+        val low = RequestBody.build("m", msgs, Workspace.DEFINITIONS, effort = "low")
+        assertTrue(off.contains("\"thinking\":{\"type\":\"disabled\"}"))
+        assertTrue(low.contains("\"reasoning_effort\":\"low\""))
+        // Our message bytes are identical whatever the level.
+        val prefix = off.substringBefore(",\"tools\":")
+        assertEquals(prefix, low.substringBefore(",\"tools\":"))
     }
 
     @Test fun retriesNetworkDropsWithTheSameRequest() {

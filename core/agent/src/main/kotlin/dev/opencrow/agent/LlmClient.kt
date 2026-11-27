@@ -58,6 +58,8 @@ class DeepSeekClient(
     private val userAgent: String = "OpenCrow/0.1",
     private val connectTimeoutMs: Int = 20_000,
     private val readTimeoutMs: Int = 300_000,
+    /** Thinking level for each request: "off", "low", "high", "max"; null = DeepSeek default. */
+    private val effort: () -> String? = { null },
 ) : LlmClient {
 
     override fun complete(
@@ -68,7 +70,7 @@ class DeepSeekClient(
         cancel: CancelToken,
         onDelta: (LlmDelta) -> Unit,
     ): LlmResponse {
-        val body = RequestBody.build(model, messages, tools).toByteArray(Charsets.UTF_8)
+        val body = RequestBody.build(model, messages, tools, effort = effort()).toByteArray(Charsets.UTF_8)
         val conn = (URL("${baseUrl.trimEnd('/')}/chat/completions").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true

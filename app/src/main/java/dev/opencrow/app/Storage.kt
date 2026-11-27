@@ -63,6 +63,8 @@ data class AppSettings(
     val autoApproveWrites: Boolean = true,
     /** Let the agent reach /storage (phone storage, USB drives). Needs the all-files permission too. */
     val storageAccess: Boolean = false,
+    /** Thinking level sent to DeepSeek: "high" (DeepSeek's and DSH's default), "low" or "off". */
+    val thinking: String = "high",
 ) {
     companion object {
         const val BASE_URL = "https://api.deepseek.com"
@@ -78,6 +80,7 @@ class SettingsStore(context: Context) {
         autoApproveShell = p.getBoolean("autoApproveShell", false),
         autoApproveWrites = p.getBoolean("autoApproveWrites", true),
         storageAccess = p.getBoolean("storageAccess", false),
+        thinking = p.getString("thinking", null) ?: "high",
     )
 
     fun save(s: AppSettings) = p.edit()
@@ -85,6 +88,7 @@ class SettingsStore(context: Context) {
         .putFloat("limitUsd", s.limitUsd.toFloat())
         .putBoolean("autoApproveShell", s.autoApproveShell).putBoolean("autoApproveWrites", s.autoApproveWrites)
         .putBoolean("storageAccess", s.storageAccess)
+        .putString("thinking", s.thinking)
         .apply()
 }
 

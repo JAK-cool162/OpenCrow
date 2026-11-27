@@ -413,6 +413,7 @@ private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, 
         ProcessHeader(vm, t, live, expanded) { if (!live) open = !open }
         AnimatedVisibility(expanded) {
             Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!live) vm.turnUsage[t.ordinal]?.let { UsageRow(it) }
                 t.steps.forEach { m ->
                     m.reasoningContent?.takeIf { it.isNotBlank() }?.let { ThoughtRow(it, live = false) }
                     if (m !== t.answer && !m.content.isNullOrBlank()) {
@@ -458,10 +459,14 @@ private fun ProcessHeader(vm: MainViewModel, t: Turn, live: Boolean, expanded: B
         val secs = ((now - vm.turnStartedAt) / 1000).coerceAtLeast(0)
         listOfNotNull(vm.activity ?: "Working", "${secs}s").joinToString(" · ")
     } else {
-        val d = vm.durations[t.ordinal]
+        val tu = vm.turnUsage[t.ordinal]
         val toolCount = t.steps.sumOf { it.toolCalls.orEmpty().size }
-        val base = if (t.answer == null && t.steps.isNotEmpty()) "Stopped" else if (d != null) "Completed in ${d}s" else "Completed"
-        if (toolCount > 0) "$base · $toolCount ${if (toolCount == 1) "step" else "steps"}" else base
+        val base = if (t.answer == null && t.steps.isNotEmpty()) "Stopped" else if (tu != null && tu.seconds > 0) "Completed in ${tu.seconds}s" else "Completed"
+        listOfNotNull(
+            base,
+            if (toolCount > 0) "$toolCount ${if (toolCount == 1) "step" else "steps"}" else null,
+            tu?.let { usd(it.costUsd) },
+        ).joinToString(" · ")
     }
     Column(Modifier.fillMaxWidth().quietClick(onToggle)) {
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -485,6 +490,19 @@ private fun ShimmerText(text: String) {
         start = Offset(x, 0f), end = Offset(x + 220f, 0f),
     )
     Text(text, style = LocalTextStyle.current.copy(brush = brush, fontSize = 14.sp))
+}
+
+/** Where this turn's money went: cached input, uncached input, output (thinking included). */
+@Composable
+private fun UsageRow(t: TurnUsage) {
+    val u = t.usage
+    val rate = if (u.inputTokens > 0) " (%.0f%% cached)".format(u.cacheHitRate * 100) else ""
+    ProcessRow(glyph = { Text("$", fontSize = 12.sp, color = Ds.labelTertiary) }) {
+        Text(
+            "${compact(u.inputTokens)} in$rate · ${compact(u.outputTokens)} out · ${t.requests} ${if (t.requests == 1) "request" else "requests"} · ${usd(t.costUsd)}",
+            fontSize = 13.sp, color = Ds.labelTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /** "✦ Thought · first line…" — tap to read the whole reasoning. */
@@ -633,10 +651,15 @@ private fun Composer(vm: MainViewModel) {
                         .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(if (vm.settings.model == DeepSeekPricing.PRO) "V4 Pro" else "Flash", fontSize = 13.sp, color = Ds.labelSecondary)
+                    Text(
+                        (if (vm.settings.model == DeepSeekPricing.PRO) "V4 Pro" else "Flash") + " · " +
+                            when (vm.settings.thinking) { "off" -> "No thinking"; "low" -> "Think low"; else -> "Think high" },
+                        fontSize = 13.sp, color = Ds.labelSecondary,
+                    )
                     Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.padding(start = 2.dp).size(16.dp), tint = Ds.labelTertiary)
                 }
                 DropdownMenu(modelMenu, { modelMenu = false }, containerColor = Ds.layer1) {
+                    Text("Model", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, color = Ds.labelCaption)
                     DropdownMenuItem(
                         text = { Column { Text("DeepSeek Flash"); Text("Cheapest, good for most work", fontSize = 12.sp, color = Ds.labelTertiary) } },
                         onClick = { vm.setModel(DeepSeekPricing.FLASH); modelMenu = false },
@@ -645,6 +668,18 @@ private fun Composer(vm: MainViewModel) {
                         text = { Column { Text("DeepSeek V4 Pro"); Text("Smarter, about 4× the price", fontSize = 12.sp, color = Ds.labelTertiary) } },
                         onClick = { vm.setModel(DeepSeekPricing.PRO); modelMenu = false },
                     )
+                    Text("Thinking", Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp), fontSize = 12.sp, color = Ds.labelCaption)
+                    listOf(
+                        Triple("high", "High", "Best results (default)"),
+                        Triple("low", "Low", "Fewer thinking tokens, cheaper"),
+                        Triple("off", "Off", "Cheapest and fastest; weaker on hard tasks"),
+                    ).forEach { (id, title, desc) ->
+                        DropdownMenuItem(
+                            text = { Column { Text(title); Text(desc, fontSize = 12.sp, color = Ds.labelTertiary) } },
+                            trailingIcon = { if (vm.settings.thinking == id) Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) },
+                            onClick = { vm.setThinking(id); modelMenu = false },
+                        )
+                    }
                 }
             }
             Spacer(Modifier.weight(1f))

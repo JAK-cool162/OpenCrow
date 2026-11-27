@@ -12,7 +12,12 @@ import kotlinx.serialization.json.JsonElement
  * depends on time, randomness, or map ordering.
  */
 object RequestBody {
-    fun build(model: String, messages: List<ChatMessage>, tools: JsonArray, maxTokens: Int? = null): String = buildString {
+    /**
+     * @param effort thinking level: "off", "low", "high" or "max"; null leaves DeepSeek's default (thinking on, high).
+     *   Sent as a request option, outside `messages`, so our message bytes stay the same; whether
+     *   DeepSeek reuses the cache across a level change isn't documented, so keep one level per chat.
+     */
+    fun build(model: String, messages: List<ChatMessage>, tools: JsonArray, maxTokens: Int? = null, effort: String? = null): String = buildString {
         append("{\"model\":").append(AgentJson.encodeToString(model))
         append(",\"messages\":[")
         messages.forEachIndexed { i, m ->
@@ -21,19 +26,24 @@ object RequestBody {
         }
         append("],\"tools\":").append(tools.toString())
         if (maxTokens != null) append(",\"max_tokens\":").append(maxTokens)
+        when (effort) {
+            null -> Unit
+            "off" -> append(",\"thinking\":{\"type\":\"disabled\"}")
+            else -> append(",\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":").append(AgentJson.encodeToString(effort))
+        }
         append(",\"stream\":true,\"stream_options\":{\"include_usage\":true}}")
     }
 
     /**
-     * One message as sent on the wire. `reasoning_content` goes back only on assistant
-     * messages that made tool calls (DeepSeek thinking mode needs it to continue a
-     * tool round). The rule depends only on the message itself, so a message always
-     * serializes the same way, whatever comes after it.
+     * One message as sent on the wire: exactly as stored, `reasoning_content` included.
+     *
+     * DeepSeek's docs: for requests that carry `tools` (ours always do), the
+     * reasoning_content of all previous turns must be passed back and is concatenated
+     * into the context. DeepSeek caches each request up to the end of the model's
+     * output, so the next request must repeat that output (reasoning and all) to keep
+     * hitting the cache. DeepSeek Harness does the same with its thinking blocks.
      */
-    fun wireMessage(m: ChatMessage): String {
-        val sent = if (m.role == "assistant" && m.toolCalls.isNullOrEmpty()) m.copy(reasoningContent = null) else m
-        return AgentJson.encodeToString(sent)
-    }
+    fun wireMessage(m: ChatMessage): String = AgentJson.encodeToString(m)
 
     internal fun encode(element: JsonElement): String = AgentJson.encodeToString(element)
 }
