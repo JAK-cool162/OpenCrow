@@ -69,6 +69,8 @@ data class AppSettings(
     val storageAccess: Boolean = false,
     /** Thinking level sent to DeepSeek: "high" (DeepSeek's and DSH's default), "low" or "off". */
     val thinking: String = "high",
+    /** Never ask before any action (DSH's danger-full-access). */
+    val fullAccess: Boolean = false,
 ) {
     companion object {
         const val BASE_URL = "https://api.deepseek.com"
@@ -91,6 +93,7 @@ class SettingsStore(context: Context) {
         autoApproveWrites = p.getBoolean("autoApproveWrites", true),
         storageAccess = p.getBoolean("storageAccess", false),
         thinking = p.getString("thinking", null) ?: "high",
+        fullAccess = p.getBoolean("fullAccess", false),
     )
 
     fun save(s: AppSettings) = p.edit()
@@ -99,6 +102,7 @@ class SettingsStore(context: Context) {
         .putBoolean("autoApproveShell", s.autoApproveShell).putBoolean("autoApproveWrites", s.autoApproveWrites)
         .putBoolean("storageAccess", s.storageAccess)
         .putString("thinking", s.thinking)
+        .putBoolean("fullAccess", s.fullAccess)
         .apply()
 }
 

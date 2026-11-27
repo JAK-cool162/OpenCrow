@@ -51,6 +51,39 @@ class RecordRequest(val html: File, val out: File, val seconds: Int, val fps: In
 }
 
 /**
+ * Runs before the page's own scripts: every Web Audio graph that reaches the speakers is also
+ * routed into a MediaStream the recorder can capture, and contexts are resumed without a touch.
+ */
+private const val AUDIO_HOOK = """<script>(function(){
+  var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  window.__ocAudio = [];
+  var connect = AudioNode.prototype.connect;
+  AudioNode.prototype.connect = function(dest){
+    var r = connect.apply(this, arguments);
+    try {
+      if (dest instanceof AudioDestinationNode) {
+        var ctx = this.context;
+        if (!ctx.__ocDest) { ctx.__ocDest = ctx.createMediaStreamDestination(); window.__ocAudio.push(ctx.__ocDest); }
+        connect.call(this, ctx.__ocDest);
+      }
+    } catch (e) {}
+    return r;
+  };
+  function Wrapped(o){ var c = o ? new AC(o) : new AC(); try { c.resume(); } catch (e) {} return c; }
+  Wrapped.prototype = AC.prototype;
+  window.AudioContext = Wrapped; window.webkitAudioContext = Wrapped;
+})();</script>"""
+
+/** The page's HTML with [AUDIO_HOOK] placed before any of its scripts. */
+private fun withAudioHook(html: String): String {
+    val head = Regex("(?i)<head[^>]*>").find(html)
+    return when {
+        head != null -> html.substring(0, head.range.last + 1) + AUDIO_HOOK + html.substring(head.range.last + 1)
+        else -> AUDIO_HOOK + html
+    }
+}
+
+/**
  * Records the page's largest <canvas> with MediaRecorder inside the WebView (hardware encoder),
  * preferring MP4/H.264 and falling back to WebM, and hands the bytes back as a data URL.
  */
@@ -62,7 +95,12 @@ private fun recordScript(seconds: Int, fps: Int) = """
     if (!cs.length) { OpenCrowRec.fail('the page has no <canvas> to record'); return; }
     if (typeof MediaRecorder === 'undefined') { OpenCrowRec.fail('this WebView has no MediaRecorder'); return; }
     var c = cs[0], stream = c.captureStream($fps);
-    var types = ['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+    var audio = (window.__ocAudio || []).reduce(function(all, d){ return all.concat(d.stream.getAudioTracks()); }, []);
+    audio.forEach(function(t){ stream.addTrack(t); });
+    var hasAudio = audio.length > 0;
+    var types = hasAudio
+      ? ['video/mp4;codecs=avc1,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm']
+      : ['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
     var type = types.find(function(t){ return MediaRecorder.isTypeSupported(t); }) || '';
     var rec = new MediaRecorder(stream, type ? {mimeType: type, videoBitsPerSecond: 8000000} : {});
     var chunks = [];
@@ -71,13 +109,20 @@ private fun recordScript(seconds: Int, fps: Int) = """
       var mime = rec.mimeType || type || 'video/webm';
       var blob = new Blob(chunks, {type: mime});
       var fr = new FileReader();
-      fr.onloadend = function(){ OpenCrowRec.done(mime, c.width, c.height, fr.result); };
+      fr.onloadend = function(){ OpenCrowRec.done(mime, c.width, c.height, hasAudio, fr.result); };
       fr.readAsDataURL(blob);
     };
     rec.start(500);
     setTimeout(function(){ rec.stop(); }, ${seconds * 1000});
   }
-  try { go(); } catch (e) { OpenCrowRec.fail(String(e)); }
+  // One synthetic tap, for pages that start their sound on the first touch; then record.
+  try {
+    var t = document.querySelector('canvas') || document.body;
+    ['pointerdown','mousedown','touchstart','pointerup','mouseup','click'].forEach(function(n){
+      try { t.dispatchEvent(new Event(n, {bubbles: true})); } catch (e) {}
+    });
+  } catch (e) {}
+  setTimeout(function(){ try { go(); } catch (e) { OpenCrowRec.fail(String(e)); } }, 400);
 })();
 """.trimIndent()
 
@@ -124,7 +169,8 @@ fun RecordOverlay(vm: MainViewModel, req: RecordRequest) {
                                     view.postDelayed({ view.evaluateJavascript(recordScript(req.seconds, req.fps), null) }, 1_000)
                                 }
                             }
-                            loadUrl("file://${req.html.absolutePath}")
+                            val html = runCatching { req.html.readText() }.getOrDefault("")
+                            loadDataWithBaseURL("file://${req.html.parentFile?.absolutePath}/", withAudioHook(html), "text/html", "utf-8", null)
                         }
                     },
                     onRelease = { it.destroy() },
@@ -141,14 +187,14 @@ fun RecordOverlay(vm: MainViewModel, req: RecordRequest) {
 
 private class RecBridge(private val req: RecordRequest, private val vm: MainViewModel) {
     @JavascriptInterface
-    fun done(mime: String, width: Int, height: Int, dataUrl: String) {
+    fun done(mime: String, width: Int, height: Int, hasAudio: Boolean, dataUrl: String) {
         thread {
             val r = runCatching {
                 val ext = if (mime.contains("mp4")) "mp4" else "webm"
                 val f = File(req.out.path + "." + ext)
                 f.parentFile?.mkdirs()
                 f.writeBytes(Base64.decode(dataUrl.substringAfter(","), Base64.DEFAULT))
-                RecordResult(f, mime, width, height)
+                RecordResult(f, mime, width, height, audio = hasAudio)
             }.getOrElse { RecordResult(null, null, 0, 0, "couldn't save the video: ${it.message}") }
             vm.finishRecording(req, r)
         }

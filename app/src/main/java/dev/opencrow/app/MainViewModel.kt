@@ -350,6 +350,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- chat ----------
 
     private suspend fun approve(call: ToolCall, workspace: Workspace): Boolean {
+        if (settings.fullAccess) return true
         val args = runCatching { Json.parseToJsonElement(call.function.arguments).jsonObject }.getOrNull()
         // Every path the call writes to; apply_patch can name several.
         val paths = buildList {

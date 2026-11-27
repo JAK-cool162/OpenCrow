@@ -155,6 +155,12 @@ fun SettingsScreen(vm: MainViewModel) {
             Section("Plugins") { PluginsSection(vm) }
 
             Section("Approvals") {
+                ToggleRow(
+                    "Full access",
+                    if (s.fullAccess) "The agent never asks: shell commands, files anywhere it can reach, GitHub changes and plugins all run straight away."
+                    else "Let the agent do everything without asking. Like DeepSeek Harness's full-access mode.",
+                    s.fullAccess,
+                ) { vm.saveSettings(s.copy(fullAccess = it), null) }
                 ToggleRow("File writes and edits", "Run inside the project without asking.", s.autoApproveWrites) {
                     vm.saveSettings(s.copy(autoApproveWrites = it), null)
                 }

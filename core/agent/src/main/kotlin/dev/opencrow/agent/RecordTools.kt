@@ -9,7 +9,7 @@ import java.io.File
 import java.util.Base64
 
 /** What the app's recorder produced. */
-class RecordResult(val file: File?, val mime: String?, val width: Int, val height: Int, val error: String? = null)
+class RecordResult(val file: File?, val mime: String?, val width: Int, val height: Int, val error: String? = null, val audio: Boolean = false)
 
 /**
  * `record_html`: turns an animated HTML page into a video file without the user doing anything.
@@ -52,7 +52,8 @@ class RecordTools(
             r.mime.orEmpty().contains("webm") -> "WebM"
             else -> r.mime ?: "video"
         }
-        val text = "Recorded ${seconds}s at ${fps}fps, ${r.width}x${r.height}, $kind: ${workspace.display(file)} (${file.length() / 1024} KB).\n" +
+        val sound = if (r.audio) "with sound" else "no sound (the page played no Web Audio)"
+        val text = "Recorded ${seconds}s at ${fps}fps, ${r.width}x${r.height}, $kind, $sound: ${workspace.display(file)} (${file.length() / 1024} KB).\n" +
             "A frame from the middle is attached so you can check it. Call present with this file to give it to the user."
         val img = runCatching { frame?.invoke(file) }.getOrNull()
         return ToolResult(text, images = img?.let { listOf("data:${it.mime};base64," + Base64.getEncoder().encodeToString(it.bytes)) })
@@ -61,7 +62,7 @@ class RecordTools(
     companion object {
         private val DEF: JsonObject by lazy {
             AgentJson.parseToJsonElement(
-                """{"type":"function","function":{"name":"record_html","description":"Record an animated HTML page to a video file (saved under renders/). The page's largest <canvas> is recorded with the phone's hardware encoder: draw everything that should appear in the video, text included, on one canvas (WebGL or 2D) and size it to the output you want, e.g. 1080x1920 for a vertical short. Returns the file and one frame for you to check; then call present to give it to the user.","parameters":{"type":"object","properties":{"file_path":{"type":"string","description":"The HTML file to record."},"seconds":{"type":"integer","description":"Length, 1-30 (default 5)."},"fps":{"type":"integer","description":"Frames per second, 10-60 (default 30)."},"name":{"type":"string","description":"Output file name without extension (optional)."}},"required":["file_path"]}}}""",
+                """{"type":"function","function":{"name":"record_html","description":"Record an animated HTML page to a video file with sound (saved under renders/). The page's largest <canvas> is recorded with the phone's hardware encoder, together with everything the page plays through Web Audio: draw everything that should appear in the video, text included, on one canvas (WebGL or 2D) and size it to the output you want, e.g. 1080x1920 for a vertical short. Start audio on page load (the recorder also sends one click). Returns the file and one frame for you to check; then call present to give it to the user.","parameters":{"type":"object","properties":{"file_path":{"type":"string","description":"The HTML file to record."},"seconds":{"type":"integer","description":"Length, 1-30 (default 5)."},"fps":{"type":"integer","description":"Frames per second, 10-60 (default 30)."},"name":{"type":"string","description":"Output file name without extension (optional)."}},"required":["file_path"]}}}""",
             ).jsonObject
         }
     }
