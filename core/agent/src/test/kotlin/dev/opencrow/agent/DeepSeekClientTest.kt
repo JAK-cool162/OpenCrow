@@ -67,4 +67,19 @@ class DeepSeekClientTest {
         assertEquals(401, e.httpStatus)
         assertTrue(e.message, e.message!!.contains("Authentication Fails"))
     }
+
+    @Test fun titleRequestIsSmallAndParsed() {
+        serve(200, """{"id":"t-1","choices":[{"index":0,"message":{"role":"assistant","content":"\"Flappy Bird Game.\""}}],"usage":{"prompt_tokens":80,"completion_tokens":5,"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":80}}""")
+        val (title, r) = ChatTitles.generate("sk-test", "http://127.0.0.1:${server.address.port}", "deepseek-flash", "can you make a bird game?", "Sure, here it is")
+        assertEquals("Flappy Bird Game", title)
+        assertEquals("t-1", r.requestId)
+        assertEquals(80L, r.usage!!.cacheMissTokens)
+        assertTrue(!seenBody.contains("\"tools\""))
+        assertTrue(seenBody.contains("\"thinking\":{\"type\":\"disabled\"}"))
+    }
+
+    @Test fun titleFallbackUsesFirstWords() {
+        assertEquals("make me a game", ChatTitles.fallback("make   me a game"))
+        assertTrue(ChatTitles.fallback("a".repeat(10) + " " + "b".repeat(50)).endsWith("…"))
+    }
 }

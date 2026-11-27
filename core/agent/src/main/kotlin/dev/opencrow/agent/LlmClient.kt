@@ -1,6 +1,7 @@
 package dev.opencrow.agent
 
 import dev.opencrow.cost.Usage
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -201,5 +202,60 @@ object DeepSeekModels {
         } finally {
             conn.disconnect()
         }
+    }
+}
+
+/**
+ * Short chat titles, like DeepSeek Harness's session titles. One small non-streaming
+ * request with thinking off and no tools, so it costs a fraction of a cent.
+ */
+object ChatTitles {
+    private const val PROMPT =
+        "Write a title of 2 to 5 words for this conversation, in the user's language. " +
+            "Reply with the title only: no quotes, no punctuation at the end."
+
+    /** Returns the title and the response (for usage accounting). Blocking. */
+    fun generate(apiKey: String, baseUrl: String, model: String, userText: String, answer: String): Pair<String, LlmResponse> {
+        val convo = "User: ${userText.take(800)}\n\nAssistant: ${answer.take(800)}"
+        val body = buildString {
+            append("{\"model\":").append(AgentJson.encodeToString(String.serializer(), model))
+            append(",\"messages\":[")
+            append(RequestBody.wireMessage(ChatMessage.system(PROMPT))).append(',')
+            append(RequestBody.wireMessage(ChatMessage.user(convo)))
+            append("],\"max_tokens\":24,\"thinking\":{\"type\":\"disabled\"},\"stream\":false}")
+        }.toByteArray(Charsets.UTF_8)
+        val conn = (URL("${baseUrl.trimEnd('/')}/chat/completions").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        try {
+            conn.outputStream.use { it.write(body) }
+            if (conn.responseCode !in 200..299) throw LlmException("HTTP ${conn.responseCode}", conn.responseCode)
+            val json = AgentJson.parseToJsonElement(conn.inputStream.bufferedReader().use { it.readText() }).jsonObject
+            val text = (json["choices"] as? JsonArray)?.firstOrNull()?.jsonObject
+                ?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val acc = SseAccumulator()
+            acc.accept(JsonObject(json.filterKeys { it == "id" || it == "usage" })) {}
+            val r = acc.result()
+            return clean(text) to r.copy(message = ChatMessage("assistant", text))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun clean(raw: String): String = raw.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        .trim().trim('"', '\'', '“', '”', '「', '」', '*', '#', ' ')
+        .removePrefix("Title:").trim()
+        .trimEnd('.', '!', '?', '。', ':')
+        .take(48)
+
+    /** Used when the title request fails: the start of the user's first message. */
+    fun fallback(userText: String): String {
+        val words = userText.trim().replace(Regex("\\s+"), " ")
+        return if (words.length <= 40) words else words.take(40).substringBeforeLast(' ').ifEmpty { words.take(40) } + "…"
     }
 }

@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import dev.opencrow.agent.Agent
 import dev.opencrow.agent.AgentEvent
 import dev.opencrow.agent.Approver
+import dev.opencrow.agent.ChatTitles
 import dev.opencrow.agent.ChatMessage
 import dev.opencrow.agent.ConversationStore
 import dev.opencrow.agent.DeepSeekClient
@@ -20,6 +21,7 @@ import dev.opencrow.agent.Workspace
 import dev.opencrow.cost.BudgetGuard
 import dev.opencrow.cost.BudgetVerdict
 import dev.opencrow.cost.CostLedger
+import dev.opencrow.cost.DeepSeekPricing
 import dev.opencrow.cost.Usage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +36,8 @@ import java.io.File
 enum class Screen { Chat, Settings, Files, Preview, Usage }
 
 data class PendingApproval(val call: ToolCall, val outsideProject: Boolean, val answer: CompletableDeferred<Boolean>)
+
+data class ChatInfo(val id: String, val title: String?, val updated: Long)
 
 data class CostSummary(val usage: Usage, val costUsd: Double, val uncachedUsd: Double)
 
@@ -67,6 +71,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var setupDone by mutableStateOf(ctx.getSharedPreferences("ui", 0).getBoolean("setupDone", false)); private set
     val projects = mutableStateListOf<String>()
     var project by mutableStateOf<String?>(null); private set
+    /** Chats of the open project, most recent first. */
+    val chats = mutableStateListOf<ChatInfo>()
+    var chatId by mutableStateOf<String?>(null); private set
+    var chatTitle by mutableStateOf<String?>(null); private set
 
     val messages = mutableStateListOf<ChatMessage>()
     var streamingText by mutableStateOf("")
@@ -142,7 +150,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (running && project == name) return
         File(projectsRoot, name).deleteRecursively()
         File(conversationsRoot, name).deleteRecursively()
-        if (project == name) { project = null; store = null; agent = null; messages.clear() }
+        if (project == name) { project = null; store = null; agent = null; messages.clear(); chats.clear(); chatId = null; chatTitle = null }
         refreshProjects()
         projects.firstOrNull()?.let { openProject(it) }
     }
@@ -151,14 +159,102 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (running) return
         project = name
         ctx.getSharedPreferences("ui", 0).edit().putString("lastProject", name).apply()
-        val s = ConversationStore(File(conversationsRoot, name))
+        migrateSingleChat(name)
+        refreshChats()
+        val last = ctx.getSharedPreferences("ui", 0).getString("lastChat:$name", null)
+        val id = chats.firstOrNull { it.id == last }?.id ?: chats.firstOrNull()?.id ?: createChatDir(name)
+        openChat(id)
+    }
+
+    // ---------- chats ----------
+
+    private fun chatsDir(name: String) = File(conversationsRoot, name)
+    private val chatDir: File? get() = project?.let { p -> chatId?.let { File(chatsDir(p), it) } }
+
+    /** Before multiple chats, a project's single chat lived directly in its folder; move it into a chat folder. */
+    private fun migrateSingleChat(name: String) {
+        val dir = chatsDir(name)
+        val legacy = listOf("conversation.jsonl", "session-id", "turns.csv", "durations.csv").map { File(dir, it) }.filter { it.exists() }
+        if (legacy.isEmpty()) return
+        val target = File(dir, "chat-" + System.currentTimeMillis().toString(36)).apply { mkdirs() }
+        legacy.forEach { it.renameTo(File(target, it.name)) }
+    }
+
+    private fun createChatDir(name: String): String {
+        val id = "chat-" + System.currentTimeMillis().toString(36)
+        File(chatsDir(name), id).mkdirs()
+        refreshChats()
+        return id
+    }
+
+    private fun refreshChats() {
+        val name = project ?: return
+        chats.clear()
+        chats += chatsDir(name).listFiles().orEmpty().filter { it.isDirectory }.map { d ->
+            val log = File(d, "conversation.jsonl")
+            ChatInfo(d.name, File(d, "title.txt").takeIf { it.exists() }?.readText()?.trim()?.ifEmpty { null }, if (log.exists()) log.lastModified() else d.lastModified())
+        }.sortedByDescending { it.updated }
+    }
+
+    fun openChat(id: String) {
+        if (running) return
+        val name = project ?: return
+        val dir = File(chatsDir(name), id).apply { mkdirs() }
+        chatId = id
+        chatTitle = chats.firstOrNull { it.id == id }?.title
+        ctx.getSharedPreferences("ui", 0).edit().putString("lastChat:$name", id).apply()
+        val s = ConversationStore(dir)
         store = s
         agent = buildAgent(name, s)
         messages.clear(); messages += s.messages()
         streamingText = ""; streamingReasoning = ""; error = null; notice = null; activity = null
-        loadTurnUsage(name)
+        loadTurnUsage()
         refreshChatStats()
         screen = Screen.Chat
+    }
+
+    /** Starts a new chat in the project; the current one is kept in the list. */
+    fun newChat() {
+        if (running) return
+        val name = project ?: return
+        if (messages.none { it.role == "user" }) return // already on an empty chat
+        openChat(createChatDir(name))
+    }
+
+    fun deleteChat(id: String) {
+        val name = project ?: return
+        if (running && id == chatId) return
+        File(chatsDir(name), id).deleteRecursively()
+        refreshChats()
+        if (id == chatId) openChat(chats.firstOrNull()?.id ?: createChatDir(name))
+    }
+
+    /** After the first reply, ask DeepSeek for a short title (thinking off, no tools: a fraction of a cent). */
+    private fun maybeTitleChat() {
+        val dir = chatDir ?: return
+        val titleFile = File(dir, "title.txt")
+        if (titleFile.exists()) return
+        val user = messages.firstOrNull { it.role == "user" }?.content ?: return
+        val answer = messages.lastOrNull { it.role == "assistant" && !it.content.isNullOrBlank() }?.content ?: return
+        val key = vault.get() ?: return
+        val sessionId = store?.sessionId ?: return
+        val forChat = chatId
+        viewModelScope.launch {
+            val title = withContext(Dispatchers.IO) {
+                runCatching {
+                    val (t, r) = ChatTitles.generate(key, AppSettings.BASE_URL, DeepSeekPricing.FLASH, user, answer)
+                    r.usage?.let { u ->
+                        val rec = ledger.record("$sessionId:title", u, DeepSeekPricing.FLASH, requestId = r.requestId)
+                        usageLog.append(UsageEntry(rec.sessionId, rec.usage, rec.model, rec.at, rec.requestId), r.rawUsage)
+                    }
+                    t
+                }.getOrNull()?.ifBlank { null } ?: ChatTitles.fallback(user)
+            }
+            runCatching { titleFile.writeText(title) }
+            refreshChats()
+            refreshCost()
+            if (chatId == forChat) chatTitle = title
+        }
     }
 
     private fun buildAgent(name: String, s: ConversationStore): Agent {
@@ -247,8 +343,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (ordinal >= 0) {
                     val secs = ((System.currentTimeMillis() - turnStartedAt) / 1000).coerceAtLeast(1)
                     turnUsage[ordinal] = (turnUsage[ordinal] ?: TurnUsage(0, Usage.ZERO, 0.0, 0)).copy(seconds = secs)
-                    project?.let { saveTurnUsage(it) }
+                    saveTurnUsage()
                 }
+                maybeTitleChat()
                 running = false; activity = null; streamingText = ""; streamingReasoning = ""
                 refreshChatStats()
                 AgentService.stop(ctx)
@@ -279,20 +376,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stop() { agent?.stop(); pending?.answer?.complete(false) }
 
-    fun newChat() {
-        if (running) return
-        val name = project ?: return
-        store?.reset()
-        turnsFile(name).delete()
-        openProject(name)
-    }
 
-    /** `ordinal,seconds,hit,miss,output,costUsd,requests` per line. */
-    private fun turnsFile(name: String) = File(File(conversationsRoot, name), "turns.csv")
+    /** `ordinal,seconds,hit,miss,output,costUsd,requests` per line, in the chat's folder. */
+    private fun turnsFile(): File? = chatDir?.let { File(it, "turns.csv") }
 
-    private fun loadTurnUsage(name: String) {
+    private fun loadTurnUsage() {
         turnUsage.clear()
-        turnsFile(name).takeIf { it.exists() }?.readLines()?.forEach { line ->
+        turnsFile()?.takeIf { it.exists() }?.readLines()?.forEach { line ->
             val p = line.split(',')
             if (p.size == 7) runCatching {
                 turnUsage[p[0].toInt()] = TurnUsage(p[1].toLong(), Usage(p[2].toLong(), p[3].toLong(), p[4].toLong()), p[5].toDouble(), p[6].toInt())
@@ -300,9 +390,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun saveTurnUsage(name: String) {
+    private fun saveTurnUsage() {
+        val f = turnsFile() ?: return
         runCatching {
-            turnsFile(name).writeText(turnUsage.entries.sortedBy { it.key }.joinToString("") { (k, t) ->
+            f.writeText(turnUsage.entries.sortedBy { it.key }.joinToString("") { (k, t) ->
                 "$k,${t.seconds},${t.usage.cacheHitTokens},${t.usage.cacheMissTokens},${t.usage.outputTokens},${t.costUsd},${t.requests}\n"
             })
         }

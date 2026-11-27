@@ -52,11 +52,12 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
@@ -113,13 +114,12 @@ fun Modifier.quietClick(onClick: () -> Unit): Modifier =
 fun HomeScreen(vm: MainViewModel) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    var confirmNewChat by remember { mutableStateOf(false) }
     ModalNavigationDrawer(
         drawerState = drawer,
         drawerContent = { DrawerContent(vm) { scope.launch { drawer.close() } } },
     ) {
         Column(Modifier.fillMaxSize().background(Ds.bgBase).statusBarsPadding().imePadding()) {
-            TopBar(vm, onMenu = { scope.launch { drawer.open() } }, onNewChat = { confirmNewChat = true })
+            TopBar(vm, onMenu = { scope.launch { drawer.open() } }, onNewChat = { vm.newChat() })
             if (vm.project == null) {
                 NoProject(vm, Modifier.weight(1f))
             } else {
@@ -130,16 +130,6 @@ fun HomeScreen(vm: MainViewModel) {
             }
         }
     }
-    if (confirmNewChat) {
-        AlertDialog(
-            onDismissRequest = { confirmNewChat = false },
-            containerColor = Ds.layer1,
-            title = { Text("Start a new chat?") },
-            text = { Text("The conversation is cleared; the project's files stay. A new chat starts with an empty cache.", color = Ds.labelSecondary) },
-            confirmButton = { Button(onClick = { confirmNewChat = false; vm.newChat() }) { Text("New chat") } },
-            dismissButton = { TextButton(onClick = { confirmNewChat = false }) { Text("Cancel", color = Ds.labelSecondary) } },
-        )
-    }
     vm.pending?.let { ApprovalDialog(vm, it) }
 }
 
@@ -149,15 +139,19 @@ fun HomeScreen(vm: MainViewModel) {
 private fun TopBar(vm: MainViewModel, onMenu: () -> Unit, onNewChat: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onMenu) { SidebarGlyph(Ds.labelPrimary) }
-        Text(
-            vm.project ?: "OpenCrow", Modifier.weight(1f).padding(start = 4.dp),
-            style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Medium), color = Ds.labelPrimary,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
+        Column(Modifier.weight(1f).padding(start = 2.dp)) {
+            Text(
+                if (vm.project == null) "OpenCrow" else vm.chatTitle ?: "New chat",
+                style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Medium), color = Ds.labelPrimary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            vm.project?.let { Text(it, fontSize = 12.sp, color = Ds.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
         if (vm.project != null) {
             IconButton(onClick = { vm.screen = Screen.Files }) { Icon(Icons.AutoMirrored.Outlined.List, "Files", tint = Ds.labelPrimary) }
-            IconButton(onClick = onNewChat, enabled = !vm.running && vm.messages.isNotEmpty()) {
-                Icon(Icons.Outlined.Edit, "New chat", tint = if (!vm.running && vm.messages.isNotEmpty()) Ds.labelPrimary else Ds.labelCaption)
+            val canNew = !vm.running && vm.messages.any { it.role == "user" }
+            IconButton(onClick = onNewChat, enabled = canNew) {
+                Icon(Icons.Outlined.Edit, "New chat", tint = if (canNew) Ds.labelPrimary else Ds.labelCaption)
             }
         }
     }
@@ -180,75 +174,146 @@ private fun SidebarGlyph(color: Color) {
 
 @Composable
 private fun DrawerContent(vm: MainViewModel, close: () -> Unit) {
+    var tab by remember { mutableStateOf(0) }
     var creating by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<String?>(null) }
+    var deletingProject by remember { mutableStateOf<String?>(null) }
+    var deletingChat by remember { mutableStateOf<ChatInfo?>(null) }
     ModalDrawerSheet(drawerContainerColor = Ds.bgBase, drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
             Row(Modifier.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                AppLogo(36)
+                AppLogo(34)
                 Text("OpenCrow", Modifier.padding(start = 12.dp), style = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold), color = Ds.labelPrimary)
             }
-            Row(
-                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(16.dp)).background(Ds.labelPrimary).clickable { creating = true },
-                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Outlined.Add, null, tint = Ds.bgBase, modifier = Modifier.size(20.dp))
-                Text("New project", Modifier.padding(start = 8.dp), color = Ds.bgBase, fontWeight = FontWeight.Medium)
+            PrimaryAction(if (tab == 0) "New chat" else "New project", enabled = tab == 1 || (vm.project != null && !vm.running)) {
+                if (tab == 0) { vm.newChat(); close() } else creating = true
             }
             (vm.update as? UpdateState.Available)?.let {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ds.layer1)
-                        .border(0.5.dp, Ds.borderL2, RoundedCornerShape(16.dp))
-                        .clickable { vm.screen = Screen.Settings; close() }.padding(14.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Ds.layer1)
+                        .border(0.5.dp, Ds.borderL2, RoundedCornerShape(14.dp))
+                        .clickable { vm.screen = Screen.Settings; close() }.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(8.dp).background(Ds.accent, CircleShape))
                     Text("Update available · tap to install", Modifier.padding(start = 10.dp), fontSize = 14.sp, color = Ds.labelPrimary)
                 }
             }
-            Text("Projects", Modifier.padding(start = 8.dp, top = 22.dp, bottom = 6.dp), fontSize = 13.sp, color = Ds.labelCaption)
+            Spacer(Modifier.height(14.dp))
+            Segmented(listOf("Chats", "Projects"), tab) { tab = it }
+            Spacer(Modifier.height(10.dp))
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (vm.projects.isEmpty()) item {
-                    Text("Your projects appear here.", Modifier.padding(8.dp), fontSize = 14.sp, color = Ds.labelTertiary)
-                }
-                items(vm.projects) { p ->
-                    val selected = p == vm.project
-                    Row(
-                        Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) Ds.layer2 else Color.Transparent)
-                            .clickable { vm.openProject(p); close() }.padding(start = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(p, Modifier.weight(1f), fontSize = 15.sp, color = if (selected) Ds.labelPrimary else Ds.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        IconButton(onClick = { deleting = p }, Modifier.size(40.dp)) {
-                            Icon(Icons.Outlined.Delete, "Delete", Modifier.size(18.dp), tint = Ds.labelCaption)
-                        }
+                if (tab == 0) {
+                    vm.project?.let { p ->
+                        item { Text(p, Modifier.padding(start = 10.dp, bottom = 4.dp), fontSize = 12.sp, color = Ds.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
+                    if (vm.chats.isEmpty()) item { EmptyNote(if (vm.project == null) "Create a project first." else "No chats yet.") }
+                    items(vm.chats, key = { it.id }) { c ->
+                        DrawerRow(
+                            title = c.title ?: if (c.id == vm.chatId) "New chat" else "Untitled chat",
+                            subtitle = ago(c.updated),
+                            selected = c.id == vm.chatId,
+                            onClick = { vm.openChat(c.id); close() },
+                            onDelete = { deletingChat = c },
+                        )
+                    }
+                } else {
+                    if (vm.projects.isEmpty()) item { EmptyNote("Your projects appear here.") }
+                    items(vm.projects, key = { it }) { p ->
+                        DrawerRow(
+                            title = p, subtitle = null, selected = p == vm.project,
+                            onClick = { vm.openProject(p); tab = 0 },
+                            onDelete = { deletingProject = p },
+                        )
                     }
                 }
             }
             CostCard(vm)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             Row(
-                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp)).clickable { vm.screen = Screen.Settings; close() }.padding(horizontal = 12.dp),
+                Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(12.dp)).clickable { vm.screen = Screen.Settings; close() }.padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Outlined.Settings, null, Modifier.size(20.dp), tint = Ds.labelSecondary)
                 Text("Settings", Modifier.padding(start = 12.dp), fontSize = 15.sp, color = Ds.labelSecondary)
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
         }
     }
-    if (creating) NewProjectDialog(vm, onDone = { creating = false; if (vm.project != null) close() })
-    deleting?.let { name ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            containerColor = Ds.layer1,
-            title = { Text("Delete \"$name\"?") },
-            text = { Text("This deletes the project's files and chat from the phone.", color = Ds.labelSecondary) },
-            confirmButton = { Button(onClick = { vm.deleteProject(name); deleting = null }) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel", color = Ds.labelSecondary) } },
-        )
+    if (creating) NewProjectDialog(vm, onDone = { creating = false; if (vm.project != null) tab = 0 })
+    deletingProject?.let { name ->
+        ConfirmDialog("Delete project \"$name\"?", "This deletes its files and all its chats from the phone.", "Delete", { vm.deleteProject(name) }) { deletingProject = null }
+    }
+    deletingChat?.let { c ->
+        ConfirmDialog("Delete this chat?", "\"${c.title ?: "Untitled chat"}\" is removed. The project's files stay.", "Delete", { vm.deleteChat(c.id) }) { deletingChat = null }
+    }
+}
+
+@Composable
+private fun PrimaryAction(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (enabled) Ds.labelPrimary else Ds.layer2).clickable(enabled = enabled, onClick = onClick),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Add, null, tint = if (enabled) Ds.bgBase else Ds.labelCaption, modifier = Modifier.size(20.dp))
+        Text(text, Modifier.padding(start = 8.dp), color = if (enabled) Ds.bgBase else Ds.labelCaption, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+    }
+}
+
+/** Pill segmented control, like DSH's Code / Chat switch. */
+@Composable
+fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)).background(Ds.layer1).padding(4.dp)) {
+        options.forEachIndexed { i, label ->
+            Box(
+                Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(999.dp))
+                    .background(if (i == selected) Ds.layer3 else Color.Transparent).quietClick { onSelect(i) },
+                contentAlignment = Alignment.Center,
+            ) { Text(label, fontSize = 14.sp, color = if (i == selected) Ds.labelPrimary else Ds.labelTertiary, fontWeight = if (i == selected) FontWeight.Medium else FontWeight.Normal) }
+        }
+    }
+}
+
+@Composable
+private fun DrawerRow(title: String, subtitle: String?, selected: Boolean, onClick: () -> Unit, onDelete: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Ds.layer2 else Color.Transparent)
+            .clickable(onClick = onClick).padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, color = if (selected) Ds.labelPrimary else Ds.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            subtitle?.let { Text(it, fontSize = 12.sp, color = Ds.labelCaption) }
+        }
+        IconButton(onClick = onDelete, Modifier.size(40.dp)) { Icon(Icons.Outlined.Delete, "Delete", Modifier.size(17.dp), tint = Ds.labelCaption) }
+    }
+}
+
+@Composable
+private fun EmptyNote(text: String) = Text(text, Modifier.padding(10.dp), fontSize = 14.sp, color = Ds.labelTertiary)
+
+@Composable
+private fun ConfirmDialog(title: String, body: String, action: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Ds.layer1,
+        title = { Text(title, fontSize = 18.sp) },
+        text = { Text(body, color = Ds.labelSecondary) },
+        confirmButton = { Button(onClick = { onConfirm(); onDismiss() }) { Text(action) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Ds.labelSecondary) } },
+    )
+}
+
+/** "just now", "5 min ago", "3 h ago", "2 d ago". */
+fun ago(epochMs: Long): String {
+    val s = (System.currentTimeMillis() - epochMs) / 1000
+    return when {
+        s < 60 -> "just now"
+        s < 3600 -> "${s / 60} min ago"
+        s < 86_400 -> "${s / 3600} h ago"
+        else -> "${s / 86_400} d ago"
     }
 }
 
@@ -652,43 +717,19 @@ private fun Composer(vm: MainViewModel) {
             )
         }
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box {
-                Row(
-                    Modifier.clip(RoundedCornerShape(999.dp)).background(Ds.selector).clickable(enabled = !vm.running) { modelMenu = true }
-                        .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        (if (vm.settings.model == DeepSeekPricing.PRO) "V4 Pro" else "Flash") + " · " +
-                            when (vm.settings.thinking) { "off" -> "No thinking"; "low" -> "Think low"; else -> "Think high" },
-                        fontSize = 13.sp, color = Ds.labelSecondary,
-                    )
-                    Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.padding(start = 2.dp).size(16.dp), tint = Ds.labelTertiary)
-                }
-                DropdownMenu(modelMenu, { modelMenu = false }, containerColor = Ds.layer1) {
-                    Text("Model", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, color = Ds.labelCaption)
-                    DropdownMenuItem(
-                        text = { Column { Text("DeepSeek Flash"); Text("Cheapest, good for most work", fontSize = 12.sp, color = Ds.labelTertiary) } },
-                        onClick = { vm.setModel(DeepSeekPricing.FLASH); modelMenu = false },
-                    )
-                    DropdownMenuItem(
-                        text = { Column { Text("DeepSeek V4 Pro"); Text("Smarter, about 4× the price", fontSize = 12.sp, color = Ds.labelTertiary) } },
-                        onClick = { vm.setModel(DeepSeekPricing.PRO); modelMenu = false },
-                    )
-                    Text("Thinking", Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp), fontSize = 12.sp, color = Ds.labelCaption)
-                    listOf(
-                        Triple("high", "High", "Best results (default)"),
-                        Triple("low", "Low", "Fewer thinking tokens, cheaper"),
-                        Triple("off", "Off", "Cheapest and fastest; weaker on hard tasks"),
-                    ).forEach { (id, title, desc) ->
-                        DropdownMenuItem(
-                            text = { Column { Text(title); Text(desc, fontSize = 12.sp, color = Ds.labelTertiary) } },
-                            trailingIcon = { if (vm.settings.thinking == id) Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) },
-                            onClick = { vm.setThinking(id); modelMenu = false },
-                        )
-                    }
-                }
+            Row(
+                Modifier.clip(RoundedCornerShape(999.dp)).background(Ds.selector).clickable(enabled = !vm.running) { modelMenu = true }
+                    .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (vm.settings.model == DeepSeekPricing.PRO) "V4 Pro" else "Flash", fontSize = 13.sp, color = Ds.labelPrimary, fontWeight = FontWeight.Medium)
+                Text(
+                    "  " + when (vm.settings.thinking) { "off" -> "No thinking"; "low" -> "Think low"; else -> "Think high" },
+                    fontSize = 13.sp, color = Ds.labelTertiary,
+                )
+                Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.padding(start = 2.dp).size(16.dp), tint = Ds.labelTertiary)
             }
+            if (modelMenu) ModelSheet(vm) { modelMenu = false }
             Spacer(Modifier.weight(1f))
             Box(
                 Modifier.size(36.dp).clip(CircleShape)
@@ -716,20 +757,120 @@ private fun ArrowUp(color: Color) {
 
 @Composable
 private fun StatsRow(vm: MainViewModel) {
-    val s = vm.chatStats
+    val st = vm.chatStats
+    var open by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp).quietClick { open = true },
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Split by price class: cached input is ~1/50 of uncached and ~1/200 of output, so one
-        // "tokens" total hides where the money goes.
-        val u = s.usage
-        Text("${s.turns} turns · ${s.steps} steps", fontSize = 12.sp, color = Ds.labelCaption)
-        Spacer(Modifier.weight(1f))
-        Text(
-            "${compact(u.cacheHitTokens)} cached · ${compact(u.cacheMissTokens)} new · ${compact(u.outputTokens)} out · ${usd(s.costUsd)}",
-            fontSize = 12.sp, color = Ds.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
+        val parts = buildList {
+            add("${st.turns} ${if (st.turns == 1) "turn" else "turns"}")
+            st.hitRate?.let { add("%.0f%% cached".format(it * 100)) }
+            add(usd(st.costUsd))
+        }
+        Text(parts.joinToString("  ·  "), fontSize = 12.sp, color = Ds.labelCaption)
+        Icon(Icons.Outlined.KeyboardArrowDown, "Details", Modifier.padding(start = 2.dp).size(14.dp).rotate(180f), tint = Ds.labelCaption)
+    }
+    if (open) ChatStatsSheet(vm) { open = false }
+}
+
+/** Where this chat's money went, by DeepSeek's three price classes. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatStatsSheet(vm: MainViewModel, onDismiss: () -> Unit) {
+    val st = vm.chatStats
+    val u = st.usage
+    val p = DeepSeekPricing.price(vm.settings.model, java.time.Instant.now())
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Ds.layer1, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text("This chat", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ds.labelPrimary)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatTile("Spent", usd(st.costUsd), Modifier.weight(1f))
+                StatTile("Cached", st.hitRate?.let { "%.0f%%".format(it * 100) } ?: "–", Modifier.weight(1f))
+                StatTile("Requests", st.steps.toString(), Modifier.weight(1f))
+            }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ds.layer2).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                PriceLine("Input, cached", u.cacheHitTokens, "$%.3f / 1M now".format(p.inputCacheHitPerMillion))
+                PriceLine("Input, new", u.cacheMissTokens, "$%.2f / 1M now".format(p.inputCacheMissPerMillion))
+                PriceLine("Output and thinking", u.outputTokens, "$%.2f / 1M now".format(p.outputPerMillion))
+            }
+            Text(
+                if (DeepSeekPricing.isPeak(java.time.Instant.now())) "Peak hours now (01–04 and 06–10 UTC on weekdays): DeepSeek charges double."
+                else "Off-peak now: DeepSeek prices are half.",
+                fontSize = 13.sp, color = Ds.labelTertiary,
+            )
+            Text(
+                "Request log",
+                Modifier.clip(RoundedCornerShape(999.dp)).border(0.5.dp, Ds.borderL2, RoundedCornerShape(999.dp))
+                    .clickable { onDismiss(); vm.screen = Screen.Usage }.padding(horizontal = 16.dp, vertical = 9.dp),
+                fontSize = 14.sp, color = Ds.labelSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatTile(label: String, value: String, modifier: Modifier) {
+    Column(modifier.clip(RoundedCornerShape(16.dp)).background(Ds.layer2).padding(14.dp)) {
+        Text(value, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ds.labelPrimary)
+        Text(label, fontSize = 12.sp, color = Ds.labelTertiary)
+    }
+}
+
+@Composable
+private fun PriceLine(label: String, tokens: Long, price: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, fontSize = 14.sp, color = Ds.labelPrimary)
+            Text(price, fontSize = 12.sp, color = Ds.labelCaption)
+        }
+        Text("%,d".format(tokens), fontSize = 14.sp, fontFamily = FontFamily.Monospace, color = Ds.labelSecondary)
+    }
+}
+
+/** Model and thinking level, as a bottom sheet with two groups of choices. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModelSheet(vm: MainViewModel, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Ds.layer1, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Model", fontSize = 13.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ChoiceCard("Flash", "Cheapest. Good for most work.", vm.settings.model == DeepSeekPricing.FLASH, Modifier.weight(1f)) { vm.setModel(DeepSeekPricing.FLASH) }
+                ChoiceCard("V4 Pro", "Smarter, about 4× the price.", vm.settings.model == DeepSeekPricing.PRO, Modifier.weight(1f)) { vm.setModel(DeepSeekPricing.PRO) }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("Thinking", fontSize = 13.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp))
+            val levels = listOf("high" to "High", "low" to "Low", "off" to "Off")
+            Segmented(levels.map { it.second }, levels.indexOfFirst { it.first == vm.settings.thinking }.coerceAtLeast(0)) { vm.setThinking(levels[it].first) }
+            Text(
+                when (vm.settings.thinking) {
+                    "off" -> "No thinking: cheapest and fastest, weaker on hard tasks."
+                    "low" -> "Thinks briefly: fewer output tokens, cheaper."
+                    else -> "Thinks fully before acting: best results (DeepSeek's default)."
+                },
+                fontSize = 13.sp, color = Ds.labelTertiary, modifier = Modifier.padding(start = 4.dp),
+            )
+            Text(
+                "Thinking is billed as output. Keep one setting per chat so the cache stays warm.",
+                fontSize = 12.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChoiceCard(title: String, desc: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp)).background(if (selected) Ds.layer3 else Ds.layer2)
+            .border(if (selected) 1.dp else 0.5.dp, if (selected) Ds.accent else Ds.borderL1, RoundedCornerShape(16.dp))
+            .quietClick(onClick).padding(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ds.labelPrimary)
+            if (selected) Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = Ds.accent)
+        }
+        Text(desc, fontSize = 12.sp, color = Ds.labelTertiary, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
