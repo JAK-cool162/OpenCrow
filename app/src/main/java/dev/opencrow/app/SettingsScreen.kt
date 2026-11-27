@@ -37,6 +37,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -88,6 +89,7 @@ fun SettingsScreen(vm: MainViewModel) {
                     }
                     is UpdateState.Available -> {
                         Text("${u.release.name} is available.", fontWeight = FontWeight.SemiBold)
+                        WhatsNew(u.changes)
                         Text("Your API key, projects and chats are kept.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Button(onClick = { if (!vm.installUpdate()) Permissions.request(activity, Perm.Install) }) { Text("Download and install") }
                         if (vm.perms[Perm.Install] != true) Text(
@@ -379,6 +381,34 @@ private fun LinuxSection(vm: MainViewModel) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Button(onClick = { vm.installLinux() }) { Text("Install Linux (4 MB)") }
+        }
+    }
+}
+
+/** "What's new": one entry per build newer than the installed one, newest first. */
+@Composable
+private fun WhatsNew(changes: List<Release>) {
+    var expanded by remember { mutableStateOf(false) }
+    val shown = if (expanded) changes else changes.take(2)
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            if (changes.size == 1) "What's new" else "What's new in ${changes.size} updates",
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        shown.forEach { r ->
+            val lines = r.notes.trim().lines()
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(lines.firstOrNull().orEmpty().ifBlank { r.name }, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                val rest = lines.drop(1).joinToString("\n").trim()
+                if (rest.isNotEmpty()) Markdown(rest)
+                Text(r.name, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (changes.size > 2) TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "Show less" else "Show all ${changes.size}")
         }
     }
 }

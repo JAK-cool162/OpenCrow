@@ -62,6 +62,32 @@ object Updater {
         }
     }
 
+    /**
+     * Every published build newer than [current], newest first, with its notes, so the app can
+     * show everything a pending update contains (not just the last change). Blocking.
+     */
+    fun newerThan(current: Int): List<Release> {
+        val conn = (URL("https://api.github.com/repos/JAK-cool162/OpenCrow/releases?per_page=30").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000; readTimeout = 15_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "OpenCrow-updater")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return emptyList()
+            return Json.parseToJsonElement(conn.inputStream.bufferedReader().use { it.readText() }).jsonArray.mapNotNull { el ->
+                val o = el.jsonObject
+                val code = o["tag_name"]?.jsonPrimitive?.contentOrNull?.removePrefix("build-")?.toIntOrNull() ?: return@mapNotNull null
+                if (code <= current) return@mapNotNull null
+                val apk = o["assets"]?.jsonArray?.map { it.jsonObject }
+                    ?.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull?.endsWith(".apk") == true }
+                    ?.get("browser_download_url")?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                Release(code, o["name"]?.jsonPrimitive?.contentOrNull ?: "build-$code", apk, o["body"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            }.sortedByDescending { it.versionCode }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** Downloads the APK to the cache folder, reporting progress 0..1. Blocking. */
     fun download(ctx: Context, release: Release, onProgress: (Float) -> Unit): File {
         val out = File(ctx.cacheDir, "update.apk")

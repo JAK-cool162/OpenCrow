@@ -21,7 +21,7 @@ target_compile_definitions(talloc PRIVATE _GNU_SOURCE
 add_library(android-shmem SHARED "${SHM}/shmem.c")
 target_include_directories(android-shmem PUBLIC "${SHM}")
 target_compile_definitions(android-shmem PRIVATE _PATH_TMP="/data/data/dev.opencrow.app/cache/")
-target_link_libraries(android-shmem PRIVATE log)
+target_link_libraries(android-shmem PRIVATE log android)
 
 # --- loader: maps programs into memory for proot ---
 add_executable(prootloader "${PROOT}/loader/loader.c" "${PROOT}/loader/assembly.S")

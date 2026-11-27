@@ -208,7 +208,12 @@ private fun DrawerContent(vm: MainViewModel, close: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(8.dp).background(Ds.accent, CircleShape))
-                    Text("Update available · tap to install", Modifier.padding(start = 10.dp), fontSize = 14.sp, color = Ds.labelPrimary)
+                    Column(Modifier.padding(start = 10.dp)) {
+                        Text("Update available · tap to see what's new", fontSize = 14.sp, color = Ds.labelPrimary)
+                        it.changes.firstOrNull()?.notes?.lineSequence()?.firstOrNull()?.takeIf { l -> l.isNotBlank() }?.let { l ->
+                            Text(l, fontSize = 12.sp, color = Ds.labelTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(14.dp))

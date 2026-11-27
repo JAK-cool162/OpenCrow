@@ -64,7 +64,8 @@ sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
     data object UpToDate : UpdateState
-    data class Available(val release: Release) : UpdateState
+    /** [changes]: every build newer than the installed one, newest first (what the update contains). */
+    data class Available(val release: Release, val changes: List<Release> = listOf(release)) : UpdateState
     data class Downloading(val progress: Float) : UpdateState
     data object Installing : UpdateState
     data class Failed(val message: String) : UpdateState
@@ -646,9 +647,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (update is UpdateState.Checking || update is UpdateState.Downloading) return
         update = UpdateState.Checking
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { Updater.latest() } }
+            val current = Updater.currentVersionCode(ctx)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    Updater.latest()?.takeIf { it.versionCode > current }?.let { latest ->
+                        latest to runCatching { Updater.newerThan(current) }.getOrDefault(emptyList()).ifEmpty { listOf(latest) }
+                    }
+                }
+            }
             update = result.fold(
-                onSuccess = { r -> if (r != null && r.versionCode > Updater.currentVersionCode(ctx)) UpdateState.Available(r) else if (silent) UpdateState.Idle else UpdateState.UpToDate },
+                onSuccess = { r -> if (r != null) UpdateState.Available(r.first, r.second) else if (silent) UpdateState.Idle else UpdateState.UpToDate },
                 onFailure = { if (silent) UpdateState.Idle else UpdateState.Failed(it.message ?: "check failed") },
             )
         }
