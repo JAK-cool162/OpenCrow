@@ -142,6 +142,10 @@ private fun App(vm: MainViewModel = viewModel()) {
         return
     }
     BackHandler(enabled = vm.screen != Screen.Chat) { vm.screen = when (vm.screen) { Screen.Preview -> vm.previewReturn; Screen.Usage -> Screen.Settings; else -> Screen.Chat } }
+    vm.recording?.let { req ->
+        RecordOverlay(vm, req)
+        return
+    }
     // Sub-screens slide in from the right and back out; chat is the base screen.
     AnimatedContent(
         targetState = vm.screen,

@@ -520,7 +520,8 @@ private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, 
         // Files the agent handed over with `present`, as cards under the answer.
         val artifacts = remember(t.steps.size, vm.workspaceDir) { presented(t.steps, vm.workspaceDir) }
         if (artifacts.isNotEmpty()) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
+            Text("Artifacts", Modifier.padding(bottom = 8.dp), fontSize = 13.sp, color = Ds.labelCaption)
             ArtifactCards(vm, artifacts)
         }
     }
@@ -664,7 +665,8 @@ private fun toolInfo(call: ToolCall): Triple<ImageVector, String, String> {
         "bash" -> Triple(Icons.Outlined.Build, "Ran", a?.s("command") ?: "")
         "web_fetch" -> Triple(Icons.Outlined.Search, if (a?.s("save_to") != null) "Downloaded" else "Fetched", a?.s("url") ?: "")
         "read_image" -> Triple(Icons.Outlined.Info, "Viewed", a?.s("file_path") ?: "")
-        "present" -> Triple(Icons.Outlined.Share, "Presented", Regex("\"path\"\\s*:\\s*\"([^\"]+)\"").findAll(call.function.arguments).joinToString(", ") { it.groupValues[1].substringAfterLast('/') })
+        "record_html" -> Triple(Icons.Outlined.Create, "Recorded", a?.s("file_path") ?: "")
+        "present" -> Triple(Icons.Outlined.Share, "Artifact", Regex("\"path\"\\s*:\\s*\"([^\"]+)\"").findAll(call.function.arguments).joinToString(", ") { it.groupValues[1].substringAfterLast('/') })
         "github_api" -> Triple(Icons.Outlined.Share, "GitHub", "${a?.s("method") ?: "GET"} ${a?.s("path").orEmpty()}")
         "github_clone" -> Triple(Icons.Outlined.Share, "Cloned", a?.s("repo") ?: "")
         "github_push" -> Triple(Icons.Outlined.Share, "Pushed to", "${a?.s("repo").orEmpty()}:${a?.s("branch").orEmpty()}")
@@ -859,6 +861,16 @@ private fun ChatStatsSheet(vm: MainViewModel, onDismiss: () -> Unit) {
                 if (DeepSeekPricing.isPeak(java.time.Instant.now())) "Peak hours now (01–04 and 06–10 UTC on weekdays): DeepSeek charges double."
                 else "Off-peak now: DeepSeek prices are half.",
                 fontSize = 13.sp, color = Ds.labelTertiary,
+            )
+            Text(
+                "Refresh tools",
+                Modifier.clip(RoundedCornerShape(999.dp)).border(0.5.dp, Ds.borderL2, RoundedCornerShape(999.dp))
+                    .clickable(enabled = !vm.running) { vm.refreshChatTools(); onDismiss() }.padding(horizontal = 16.dp, vertical = 9.dp),
+                fontSize = 14.sp, color = Ds.labelSecondary,
+            )
+            Text(
+                "Give this chat the newest tools (artifacts, video recording...). The next message costs a little more once.",
+                fontSize = 12.sp, color = Ds.labelCaption,
             )
             Text(
                 "Request log",

@@ -179,6 +179,12 @@ class Agent(
         }
     }
 
+    /**
+     * Gives this chat the current tool list (for example after an update added tools). The next
+     * request misses the cache once, because the tool list is part of the prefix.
+     */
+    fun refreshTools() { store.saveTools(toolbox.definitions().toString()) }
+
     /** Set when the provider said the request was too long; the loop compacts and retries once. */
     private var overflowed = false
 
@@ -268,6 +274,9 @@ class Agent(
               Files a previewed page downloads land in the project's downloads/ folder (and the phone's Downloads).
             - present hands finished files (videos, images, documents, apps) to the user as cards they can open,
               share or save. Use it for deliverables instead of telling the user where to look.
+            - To make a video: build the animation on one <canvas> in an HTML file, call record_html (you get a
+              frame back to check it), fix it if needed, then present the video. Do it yourself; don't ask the
+              user to record.
             - subagent hands a self-contained side task to a helper. create_plugin makes a reusable tool for
               later chats (a shell script; it can declare a download step).
             - Phone storage: if the user turned on storage access, absolute paths under /storage work

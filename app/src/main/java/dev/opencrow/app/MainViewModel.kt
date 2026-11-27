@@ -16,6 +16,7 @@ import dev.opencrow.agent.ChatTitles
 import dev.opencrow.agent.GitHubAuth
 import dev.opencrow.agent.GitHubTools
 import dev.opencrow.agent.PluginTools
+import dev.opencrow.agent.RecordTools
 import dev.opencrow.agent.SubagentTools
 import dev.opencrow.agent.WebTools
 import dev.opencrow.agent.ChatMessage
@@ -115,6 +116,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var githubLogin by mutableStateOf(ctx.getSharedPreferences("ui", 0).getString("githubLogin", null)?.takeIf { githubVault.get() != null }); private set
     var githubSignIn by mutableStateOf<GitHubSignIn>(GitHubSignIn.Idle); private set
     private var signInJob: kotlinx.coroutines.Job? = null
+    /** A recording the agent is waiting for; MainActivity shows the recording window. */
+    var recording by mutableStateOf<RecordRequest?>(null); private set
     val plugins = mutableStateListOf<PluginTools.Plugin>()
 
     private var ledger = CostLedger()
@@ -287,6 +290,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (github) GitHubTools({ githubVault.get() }, workspace) else null,
             PluginTools(pluginsDir, workspace),
             WebTools(workspace, AndroidImageEncoder, visionAvailable = { settings.model == DeepSeekPricing.FLASH }),
+            RecordTools(workspace, ::record) { v -> if (settings.model == DeepSeekPricing.FLASH) videoFrameForModel(v, ctx.cacheDir) else null },
         )
         val llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL, effort = { settings.thinking })
         val guard = BudgetGuard(ledger, settings.limitUsd)
@@ -324,6 +328,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var subagents: SubagentTools? = null
 
+    /** Runs on the agent's worker thread: shows the recording window and waits for the video. */
+    private fun record(html: File, out: File, seconds: Int, fps: Int): dev.opencrow.agent.RecordResult = kotlinx.coroutines.runBlocking {
+        val req = RecordRequest(html, out, seconds, fps)
+        withContext(Dispatchers.Main) { recording = req; activity = "Recording ${html.name}" }
+        val r = kotlinx.coroutines.withTimeoutOrNull((seconds + 60) * 1000L) { req.result.await() }
+            ?: dev.opencrow.agent.RecordResult(null, null, 0, 0, "timed out; OpenCrow has to stay open on screen while it records")
+        withContext(Dispatchers.Main) { if (recording === req) recording = null }
+        r
+    }
+
+    fun finishRecording(req: RecordRequest, r: dev.opencrow.agent.RecordResult) { req.result.complete(r) }
+
+    /** Gives the open chat the newest tools; costs one cache miss on the next message. */
+    fun refreshChatTools() {
+        if (running) return
+        agent?.refreshTools()
+        notice = "This chat now has the latest tools. The next message re-reads the chat once without the cache."
+    }
+
     // ---------- chat ----------
 
     private suspend fun approve(call: ToolCall, workspace: Workspace): Boolean {
@@ -342,6 +365,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             "run_shell", "bash" -> settings.autoApproveShell
             "github_clone" -> settings.autoApproveWrites
             "fetch", "web_fetch" -> settings.autoApproveWrites && !outside
+            "record_html" -> settings.autoApproveWrites
             // Changes GitHub or installs code: always ask.
             "github_api", "github_push", "create_plugin" -> false
             // Plugins are shell scripts: same rule as shell commands.
@@ -438,6 +462,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         "view_image", "read_image" -> "Looking at an image"
         "subagent" -> "Working with a subagent"
         "present" -> "Handing over files"
+        "record_html" -> "Recording a video"
         "github_api", "github_clone", "github_push" -> "Talking to GitHub"
         "create_plugin" -> "Creating a plugin"
         else -> "Running plugin $name"
@@ -450,7 +475,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun stop() { subagents?.stop(); agent?.stop(); pending?.answer?.complete(false) }
+    fun stop() {
+        recording?.let { finishRecording(it, dev.opencrow.agent.RecordResult(null, null, 0, 0, "stopped by the user")) }
+        subagents?.stop(); agent?.stop(); pending?.answer?.complete(false)
+    }
 
 
     /** `ordinal,seconds,hit,miss,output,costUsd,requests` per line, in the chat's folder. */

@@ -139,4 +139,23 @@ class CodingToolsTest {
         assertTrue(p.run("present", """{"files":[{"path":"missing.mp4"}]}""").isError)
         assertTrue(p.isReadOnly("present", kotlinx.serialization.json.buildJsonObject { }))
     }
+
+    @Test fun recordHtmlSavesUnderRendersAndReturnsAFrame() {
+        val ws = Workspace(tmp.newFolder("rec"))
+        File(ws.root, "anim.html").writeText("<canvas></canvas>")
+        var asked: Triple<String, Int, Int>? = null
+        val tools = RecordTools(ws, { html, out, secs, fps ->
+            asked = Triple(html.name, secs, fps)
+            val f = File(out.path + ".webm").apply { writeBytes(ByteArray(2048)) }
+            RecordResult(f, "video/webm;codecs=vp9", 1080, 1920)
+        }, { EncodedImage("image/jpeg", byteArrayOf(1, 2, 3)) })
+        val r = tools.run("record_html", """{"file_path":"anim.html","seconds":99}""")
+        assertFalse(r.text, r.isError)
+        assertEquals(Triple("anim.html", 30, 30), asked) // seconds capped at 30
+        assertTrue(r.text, r.text.contains("1080x1920, WebM") && r.text.contains("renders/anim-"))
+        assertTrue(r.images!!.single().startsWith("data:image/jpeg;base64,"))
+        assertTrue(tools.run("record_html", """{"file_path":"missing.html"}""").isError)
+        val failing = RecordTools(ws, { _, _, _, _ -> RecordResult(null, null, 0, 0, "no <canvas> on the page") })
+        assertTrue(failing.run("record_html", """{"file_path":"anim.html"}""").text.contains("no <canvas>"))
+    }
 }
