@@ -6,6 +6,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -135,11 +142,22 @@ private fun App(vm: MainViewModel = viewModel()) {
         return
     }
     BackHandler(enabled = vm.screen != Screen.Chat) { vm.screen = when (vm.screen) { Screen.Preview -> vm.previewReturn; Screen.Usage -> Screen.Settings; else -> Screen.Chat } }
-    when (vm.screen) {
-        Screen.Chat -> HomeScreen(vm)
-        Screen.Settings -> SettingsScreen(vm)
-        Screen.Files -> FilesScreen(vm)
-        Screen.Preview -> PreviewScreen(vm)
-        Screen.Usage -> UsageScreen(vm)
+    // Sub-screens slide in from the right and back out; chat is the base screen.
+    AnimatedContent(
+        targetState = vm.screen,
+        transitionSpec = {
+            val forward = targetState != Screen.Chat
+            (slideInHorizontally(tween(260)) { w -> if (forward) w / 4 else -w / 4 } + fadeIn(tween(220))) togetherWith
+                (slideOutHorizontally(tween(260)) { w -> if (forward) -w / 6 else w / 6 } + fadeOut(tween(180)))
+        },
+        label = "screen",
+    ) { screen ->
+        when (screen) {
+            Screen.Chat -> HomeScreen(vm)
+            Screen.Settings -> SettingsScreen(vm)
+            Screen.Files -> FilesScreen(vm)
+            Screen.Preview -> PreviewScreen(vm)
+            Screen.Usage -> UsageScreen(vm)
+        }
     }
 }

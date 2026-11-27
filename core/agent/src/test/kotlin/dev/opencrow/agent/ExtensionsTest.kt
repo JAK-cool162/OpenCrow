@@ -251,4 +251,47 @@ class ExtensionsTest {
         assertTrue(out.text, out.text.startsWith("1"))
         assertTrue(File(ws.root, "dl/bird.png").exists())
     }
+
+    // ---------------- subagents ----------------
+
+    /** Answers by role: the subagent's first request gets a tool call, everything else plain text. */
+    private class Scripted(val steps: MutableList<ChatMessage>) : LlmClient {
+        val sessions = mutableListOf<String>()
+        override fun complete(sessionId: String, model: String, messages: List<ChatMessage>, tools: JsonArray, cancel: CancelToken, onDelta: (LlmDelta) -> Unit): LlmResponse {
+            sessions += sessionId
+            return LlmResponse(steps.removeAt(0), Usage(0, 10, 1), "stop")
+        }
+    }
+
+    @Test fun subagentRunsItsOwnConversationAndReportsBack() {
+        val ws = Workspace(tmp.newFolder("p"))
+        val ledger = CostLedger(Pricer { _, _ -> PriceTable(0.1, 1.0, 2.0) })
+        val llm = Scripted(mutableListOf(
+            // parent: delegate
+            ChatMessage("assistant", "", toolCalls = listOf(ToolCall("c1", function = FunctionCall("subagent", """{"description":"count files","prompt":"Write a.txt then report"}""")))),
+            // subagent: write a file, then answer
+            ChatMessage("assistant", "", toolCalls = listOf(ToolCall("s1", function = FunctionCall("write_file", """{"path":"a.txt","content":"x"}""")))),
+            ChatMessage("assistant", "Wrote a.txt."),
+            // parent: final answer
+            ChatMessage("assistant", "The helper wrote a.txt."),
+        ))
+        val events = mutableListOf<String>()
+        val subDir = tmp.newFolder("subs")
+        lateinit var subs: SubagentTools
+        subs = SubagentTools(subDir, { store ->
+            Agent(store, llm, ws, ledger, null, { true }, { "m" }, SubagentTools.systemPrompt("demo"))
+        }) { d, e -> if (e is AgentEvent.ToolStarted) events += "$d:${e.name}" }
+        val parentStore = ConversationStore(tmp.newFolder("chat"))
+        val parent = Agent(parentStore, llm, ws, ledger, null, { true }, { "m" }, "sys", extraTools = listOf(subs))
+        runBlocking { parent.send("do it") {} }
+
+        assertEquals("x", File(ws.root, "a.txt").readText())
+        val toolResult = parentStore.messages().first { it.role == "tool" }
+        assertEquals("Wrote a.txt.", toolResult.content)
+        assertEquals("The helper wrote a.txt.", parentStore.messages().last().content)
+        assertEquals(listOf("count files:write_file"), events)
+        // The subagent has its own session and doesn't offer the subagent tool itself.
+        assertEquals(2, llm.sessions.toSet().size)
+        assertFalse(File(subDir, "sub-1/tools.json").readText().contains("\"subagent\""))
+    }
 }

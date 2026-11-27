@@ -1,6 +1,14 @@
 package dev.opencrow.app
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.ui.draw.scale
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -203,8 +211,9 @@ private fun DrawerContent(vm: MainViewModel, close: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             Segmented(listOf("Chats", "Projects"), tab) { tab = it }
             Spacer(Modifier.height(10.dp))
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (tab == 0) {
+            Crossfade(tab, Modifier.weight(1f), animationSpec = tween(180), label = "drawerTab") { shownTab ->
+            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (shownTab == 0) {
                     vm.project?.let { p ->
                         item { Text(p, Modifier.padding(start = 10.dp, bottom = 4.dp), fontSize = 12.sp, color = Ds.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
@@ -228,6 +237,7 @@ private fun DrawerContent(vm: MainViewModel, close: () -> Unit) {
                         )
                     }
                 }
+            }
             }
             CostCard(vm)
             Spacer(Modifier.height(4.dp))
@@ -269,7 +279,7 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
         options.forEachIndexed { i, label ->
             Box(
                 Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(999.dp))
-                    .background(if (i == selected) Ds.layer3 else Color.Transparent).quietClick { onSelect(i) },
+                    .background(animateColorAsState(if (i == selected) Ds.layer3 else Color.Transparent, tween(200), label = "seg").value).quietClick { onSelect(i) },
                 contentAlignment = Alignment.Center,
             ) { Text(label, fontSize = 14.sp, color = if (i == selected) Ds.labelPrimary else Ds.labelTertiary, fontWeight = if (i == selected) FontWeight.Medium else FontWeight.Normal) }
         }
@@ -436,7 +446,9 @@ private fun ChatList(vm: MainViewModel, modifier: Modifier) {
     ) {
         items(turns, key = { it.ordinal }) { t ->
             val live = vm.running && t === turns.last()
-            TurnView(vm, t, results, live)
+            Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = spring(stiffness = Spring.StiffnessMediumLow))) {
+                TurnView(vm, t, results, live)
+            }
         }
     }
 }
@@ -478,7 +490,7 @@ private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, 
         val expanded = open || live
         ProcessHeader(vm, t, live, expanded) { if (!live) open = !open }
         AnimatedVisibility(expanded) {
-            Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.padding(top = 10.dp).animateContentSize(tween(220)), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (!live) vm.turnUsage[t.ordinal]?.let { UsageRow(it) }
                 t.steps.forEach { m ->
                     m.reasoningContent?.takeIf { it.isNotBlank() }?.let { ThoughtRow(it, live = false) }
@@ -539,7 +551,7 @@ private fun ProcessHeader(vm: MainViewModel, t: Turn, live: Boolean, expanded: B
             if (live) ShimmerText(label) else Text(label, fontSize = 14.sp, color = Ds.labelTertiary)
             if (!live) Icon(
                 Icons.Outlined.KeyboardArrowDown, null,
-                Modifier.padding(start = 4.dp).size(16.dp).rotate(if (expanded) 180f else 0f), tint = Ds.labelTertiary,
+                Modifier.padding(start = 4.dp).size(16.dp).rotate(animateFloatAsState(if (expanded) 180f else 0f, tween(200), label = "chevron").value), tint = Ds.labelTertiary,
             )
         }
         Box(Modifier.fillMaxWidth().height(0.5.dp).background(Ds.borderL2))
@@ -577,7 +589,11 @@ private fun ThoughtRow(text: String, live: Boolean) {
     var open by remember { mutableStateOf(false) }
     val summary = text.trim().lineSequence().lastOrNull { it.isNotBlank() }.orEmpty()
     Column(Modifier.fillMaxWidth().quietClick { open = !open }) {
-        ProcessRow(glyph = { SparkGlyph(Ds.labelTertiary) }) {
+        ProcessRow(glyph = {
+            val spin = if (live) rememberInfiniteTransition(label = "spark").animateFloat(0f, 360f, infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "spin").value else 0f
+            val pulse = if (live) rememberInfiniteTransition(label = "pulse").animateFloat(0.75f, 1.15f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "scale").value else 1f
+            Box(Modifier.rotate(spin).scale(pulse)) { SparkGlyph(if (live) Ds.accent else Ds.labelTertiary) }
+        }) {
             Text(if (live) "Thinking" else "Thought", fontSize = 13.sp, color = Ds.labelTertiary)
             if (!open) {
                 Box(Modifier.padding(horizontal = 8.dp).size(2.dp).background(Ds.labelCaption, CircleShape))
@@ -621,6 +637,7 @@ private fun toolInfo(call: ToolCall): Triple<ImageVector, String, String> {
         "create_plugin" -> Triple(Icons.Outlined.Add, "Created plugin", a?.s("name") ?: "")
         "fetch" -> Triple(Icons.Outlined.Search, if (a?.s("save_to") != null) "Downloaded" else "Fetched", a?.s("url") ?: "")
         "view_image" -> Triple(Icons.Outlined.Info, "Viewed", a?.s("path") ?: "")
+        "subagent" -> Triple(Icons.Outlined.Person, "Subagent", a?.s("description") ?: "")
         else -> Triple(Icons.Outlined.Build, "Plugin", call.function.name)
     }
 }
@@ -712,7 +729,7 @@ private fun Composer(vm: MainViewModel) {
     var modelMenu by remember { mutableStateOf(false) }
     val canSend = input.isNotBlank() && !vm.running
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(28.dp)).background(Ds.input)
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp).animateContentSize(tween(160)).clip(RoundedCornerShape(28.dp)).background(Ds.input)
             .border(0.5.dp, Ds.borderL2, RoundedCornerShape(28.dp)).padding(top = 8.dp),
     ) {
         Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 18.dp, vertical = 8.dp)) {
@@ -739,8 +756,9 @@ private fun Composer(vm: MainViewModel) {
             if (modelMenu) ModelSheet(vm) { modelMenu = false }
             Spacer(Modifier.weight(1f))
             Box(
-                Modifier.size(36.dp).clip(CircleShape)
-                    .background(if (vm.running || canSend) Ds.accent else Ds.layer3)
+                Modifier.size(36.dp).scale(animateFloatAsState(if (canSend || vm.running) 1f else 0.9f, spring(dampingRatio = 0.5f), label = "send").value)
+                    .clip(CircleShape)
+                    .background(animateColorAsState(if (vm.running || canSend) Ds.accent else Ds.layer3, tween(180), label = "sendColor").value)
                     .clickable(enabled = vm.running || canSend) { if (vm.running) vm.stop() else { vm.send(input); input = "" } },
                 contentAlignment = Alignment.Center,
             ) {

@@ -16,6 +16,7 @@ import dev.opencrow.agent.ChatTitles
 import dev.opencrow.agent.GitHubAuth
 import dev.opencrow.agent.GitHubTools
 import dev.opencrow.agent.PluginTools
+import dev.opencrow.agent.SubagentTools
 import dev.opencrow.agent.WebTools
 import dev.opencrow.agent.ChatMessage
 import dev.opencrow.agent.ConversationStore
@@ -282,24 +283,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (storageReady) listOf(File("/storage"), Environment.getExternalStorageDirectory()) else emptyList()
         })
         val github = githubVault.get() != null
-        val extra = listOfNotNull(
+        val base = listOfNotNull(
             if (github) GitHubTools({ githubVault.get() }, workspace) else null,
             PluginTools(pluginsDir, workspace),
             WebTools(workspace, AndroidImageEncoder, visionAvailable = { settings.model == DeepSeekPricing.FLASH }),
         )
+        val llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL, effort = { settings.thinking })
+        val guard = BudgetGuard(ledger, settings.limitUsd)
+        val approver = Approver { call -> approve(call, workspace) }
+        val onUsage: (dev.opencrow.cost.TurnRecord, String?) -> Unit = { r, raw -> usageLog.append(UsageEntry(r.sessionId, r.usage, r.model, r.at, r.requestId), raw) }
+        val subDir = File(chatDir ?: File(conversationsRoot, name), "subagents")
+        // Helpers share the project, tools, budget and approvals, but not the subagent tool itself.
+        val subs = SubagentTools(subDir, { cs ->
+            cs.useSessionId("${s.sessionId}:sub:${System.currentTimeMillis().toString(36)}")
+            Agent(cs, llm, workspace, ledger, guard, approver, { settings.model }, SubagentTools.systemPrompt(name),
+                maxSteps = 30, onUsage = onUsage, extraTools = base)
+        }) { description, e ->
+            viewModelScope.launch(Dispatchers.Main) {
+                when (e) {
+                    is AgentEvent.ToolStarted -> activity = "Subagent: $description · ${toolLabel(e.name).lowercase()}"
+                    is AgentEvent.StepCompleted -> store?.let { onEvent(e, it) }
+                    else -> Unit
+                }
+            }
+        }
+        subagents = subs
         return Agent(
-            extraTools = extra,
+            extraTools = base + subs,
             store = s,
-            llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL, effort = { settings.thinking }),
+            llm = llm,
             workspace = workspace,
             ledger = ledger,
-            guard = BudgetGuard(ledger, settings.limitUsd),
-            approver = Approver { call -> approve(call, workspace) },
+            guard = guard,
+            approver = approver,
             model = { settings.model },
             systemPrompt = Agent.defaultSystemPrompt(name, github = github),
-            onUsage = { r, raw -> usageLog.append(UsageEntry(r.sessionId, r.usage, r.model, r.at, r.requestId), raw) },
+            onUsage = onUsage,
         )
     }
+
+    private var subagents: SubagentTools? = null
 
     // ---------- chat ----------
 
@@ -398,7 +421,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         "list_dir" -> "Listing files"
         "search" -> "Searching"
         "run_shell" -> "Running a command"
-        else -> name
+        "fetch" -> "Fetching from the web"
+        "view_image" -> "Looking at an image"
+        "subagent" -> "Working with a subagent"
+        "github_api", "github_clone", "github_push" -> "Talking to GitHub"
+        "create_plugin" -> "Creating a plugin"
+        else -> "Running plugin $name"
     }
 
     private fun syncMessages(s: ConversationStore, force: Boolean = false) {
@@ -408,7 +436,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun stop() { agent?.stop(); pending?.answer?.complete(false) }
+    fun stop() { subagents?.stop(); agent?.stop(); pending?.answer?.complete(false) }
 
 
     /** `ordinal,seconds,hit,miss,output,costUsd,requests` per line, in the chat's folder. */
@@ -474,7 +502,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun refreshChatStats() {
         val s = store ?: run { chatStats = ChatStats(0, 0, 0, null, 0.0); return }
-        val turns = ledger.turns(s.sessionId)
+        val turns = ledger.turnsIncludingChildren(s.sessionId)
         val u = turns.fold(Usage.ZERO) { a, r -> a + r.usage }
         chatStats = ChatStats(
             turns = messages.count { it.role == "user" },
@@ -522,11 +550,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- GitHub sign-in ----------
 
-    val githubAvailable: Boolean get() = AppSettings.GITHUB_CLIENT_ID.isNotBlank()
+    /** The GitHub OAuth app's client ID: pasted in Settings, or built in. Public, not a secret. */
+    var githubClientId by mutableStateOf(
+        ctx.getSharedPreferences("ui", 0).getString("githubClientId", null) ?: AppSettings.GITHUB_CLIENT_ID,
+    ); private set
+
+    val githubAvailable: Boolean get() = githubClientId.isNotBlank()
+
+    /** Returns an error message, or null when saved. */
+    fun saveGitHubClientId(raw: String): String? {
+        val id = raw.trim()
+        if (!Regex("[A-Za-z0-9._-]{16,40}").matches(id)) return "That doesn't look like a Client ID (it starts with Ov23 or Iv1.)."
+        ctx.getSharedPreferences("ui", 0).edit().putString("githubClientId", id).apply()
+        githubClientId = id
+        return null
+    }
 
     fun signInGitHub() {
         if (!githubAvailable || signInJob?.isActive == true) return
-        val auth = GitHubAuth(AppSettings.GITHUB_CLIENT_ID)
+        val auth = GitHubAuth(githubClientId)
         githubSignIn = GitHubSignIn.Starting
         signInJob = viewModelScope.launch {
             val code = withContext(Dispatchers.IO) { runCatching { auth.start() } }.getOrElse {

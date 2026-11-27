@@ -240,10 +240,7 @@ private fun GitHubSection(vm: MainViewModel) {
                 OutlinedButton(onClick = { vm.signOutGitHub() }) { Text("Sign out") }
             }
         }
-        !vm.githubAvailable -> Text(
-            "Sign in with GitHub isn't set up in this build yet.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        !vm.githubAvailable -> GitHubSetup(vm)
         else -> when (val st = vm.githubSignIn) {
             GitHubSignIn.Idle, is GitHubSignIn.Failed -> {
                 Text("Lets the agent run workflows, read build logs, clone repositories and push commits.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -315,3 +312,34 @@ private fun PluginsSection(vm: MainViewModel) {
 @Composable
 private fun Modifier.scrollCapped(): Modifier =
     this.then(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()))
+
+/**
+ * One-time setup: GitHub only lets registered apps ask for sign-in, so the owner registers
+ * OpenCrow once (an OAuth app with device flow) and pastes its public Client ID here.
+ */
+@Composable
+private fun GitHubSetup(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    var id by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+    Text("One-time setup so OpenCrow can ask GitHub for sign-in:", style = MaterialTheme.typography.bodyMedium)
+    Text(
+        "1. Open GitHub's new OAuth app page.\n" +
+            "2. Name: OpenCrow. Homepage and callback URL: https://github.com/JAK-cool162/OpenCrow\n" +
+            "3. Register, then tick Enable Device Flow and update.\n" +
+            "4. Copy the Client ID (starts with Ov23) and paste it below. Don't create a client secret.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedButton(onClick = {
+        runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/settings/applications/new"))) }
+    }) { Text("Open GitHub") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            id, { id = it; err = null }, Modifier.weight(1f), singleLine = true,
+            label = { Text("Client ID") }, placeholder = { Text("Ov23…") }, isError = err != null,
+            supportingText = err?.let { { Text(it) } }, shape = RoundedCornerShape(14.dp),
+        )
+        Spacer(Modifier.padding(4.dp))
+        Button(onClick = { err = vm.saveGitHubClientId(id) }, enabled = id.isNotBlank()) { Text("Save") }
+    }
+}

@@ -36,6 +36,11 @@ class CostLedger(private val pricer: Pricer = DeepSeekPricing) {
     @Synchronized
     fun turns(sessionId: String): List<TurnRecord> = records.filter { it.sessionId == sessionId }
 
+    /** A chat's requests plus everything filed under it ("<session>:title", "<session>:sub:1", ...). */
+    @Synchronized
+    fun turnsIncludingChildren(sessionId: String): List<TurnRecord> =
+        records.filter { it.sessionId == sessionId || it.sessionId.startsWith("$sessionId:") }
+
     @Synchronized
     fun totalUsage(): Usage = records.fold(Usage.ZERO) { acc, r -> acc + r.usage }
 

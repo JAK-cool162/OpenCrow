@@ -49,6 +49,9 @@ class ConversationStore(private val dir: File) {
         cache += message
     }
 
+    /** Sets the session id before first use (subagents use "<parent>:sub:<n>" so costs roll up to the chat). */
+    fun useSessionId(id: String) { if (!idFile.exists()) idFile.writeText(id) }
+
     /** The chat's frozen tool declarations (JSON array), or null before the chat starts. */
     fun tools(): String? = toolsFile.takeIf { it.exists() }?.readText()?.ifBlank { null }
 
