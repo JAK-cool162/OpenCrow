@@ -92,7 +92,11 @@ and separated places in one call, sending only the changed lines plus context; `
 `glob` replace exploratory shell commands. Older chats keep the tools they started with
 so their cache stays warm.
 
-## Not yet done
+## Very long chats
 
-- Compaction for very long chats (currently the full history is sent; DeepSeek's
-  1M-token context makes this rarely needed in practice, but costs grow).
+`Compaction` follows DeepSeek Harness: at ~800K tokens (80% of the 1M window), or after a
+"too long" error, oversized old tool results are trimmed (head 4,096 + tail 1,024 chars).
+If that isn't enough, the older part is summarised by a request that replays the history
+exactly and adds one instruction, so almost all of it is a cache hit. The newest ~160K
+tokens stay word for word, starting at a user message. The full history is archived in the
+chat folder; the chat shows an expandable "Earlier conversation summarized" row.

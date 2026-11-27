@@ -483,6 +483,10 @@ private fun EmptyChat(vm: MainViewModel, modifier: Modifier) {
 
 @Composable
 private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, live: Boolean) {
+    if (dev.opencrow.agent.Compaction.isSummary(t.user) && t.steps.isEmpty()) {
+        SummaryRow(t.user.content.orEmpty())
+        return
+    }
     Column {
         UserBubble(t.user.content.orEmpty())
         Spacer(Modifier.height(20.dp))
@@ -979,3 +983,27 @@ private fun PeakBadge() {
 /** Files an apply_patch touches, for its one-line label. */
 private fun patchFiles(patch: String?): List<String> =
     Regex("(?m)^\\*\\*\\* (?:Add File|Update File|Delete File): (.+)$").findAll(patch.orEmpty()).map { it.groupValues[1].trim() }.toList()
+
+/** Marks where older messages were replaced by a summary; tap to read it. */
+@Composable
+private fun SummaryRow(text: String) {
+    var open by remember { mutableStateOf(false) }
+    val body = text.substringAfter(dev.opencrow.agent.Compaction.SUMMARY_OPEN).substringBefore(dev.opencrow.agent.Compaction.SUMMARY_CLOSE).trim()
+    Column(Modifier.fillMaxWidth().quietClick { open = !open }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).height(0.5.dp).background(Ds.borderL2))
+            Text(
+                "Earlier conversation summarized",
+                Modifier.padding(horizontal = 10.dp), fontSize = 13.sp, color = Ds.labelTertiary,
+            )
+            Icon(
+                Icons.Outlined.KeyboardArrowDown, null,
+                Modifier.size(16.dp).rotate(animateFloatAsState(if (open) 180f else 0f, tween(200), label = "sum").value), tint = Ds.labelTertiary,
+            )
+            Box(Modifier.weight(1f).padding(start = 10.dp).height(0.5.dp).background(Ds.borderL2))
+        }
+        AnimatedVisibility(open) {
+            Box(Modifier.padding(top = 10.dp)) { Markdown(body) }
+        }
+    }
+}

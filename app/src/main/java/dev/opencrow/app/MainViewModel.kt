@@ -388,6 +388,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 syncMessages(s); refreshCost(); refreshChatStats()
             }
+            is AgentEvent.Compacted -> {
+                // History was rewritten once: turn numbers shifted, so per-turn costs no longer line up.
+                turnUsage.clear(); saveTurnUsage()
+                syncMessages(s, force = true)
+                notice = if (e.summarised) "This chat got very long, so older messages were summarized to keep it going."
+                else "Large old tool outputs were trimmed to keep this chat going."
+            }
             is AgentEvent.Retrying -> {
                 streamingText = ""; streamingReasoning = ""
                 activity = "Connection dropped, retrying (${e.attempt}/${e.maxAttempts})"

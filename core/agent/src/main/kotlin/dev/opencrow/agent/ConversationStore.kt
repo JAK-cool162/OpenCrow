@@ -52,6 +52,22 @@ class ConversationStore(private val dir: File) {
     /** Sets the session id before first use (subagents use "<parent>:sub:<n>" so costs roll up to the chat). */
     fun useSessionId(id: String) { if (!idFile.exists()) idFile.writeText(id) }
 
+    /**
+     * Compaction only: replaces the history with [messages] in one atomic file swap. The old
+     * history is kept next to it as conversation-archive-<n>.jsonl. After this the chat is
+     * append-only again.
+     */
+    @Synchronized
+    fun replaceAll(messages: List<ChatMessage>) {
+        messages()
+        val n = (dir.listFiles()?.count { it.name.startsWith("conversation-archive-") } ?: 0) + 1
+        if (log.exists()) log.copyTo(File(dir, "conversation-archive-$n.jsonl"), overwrite = true)
+        val tmp = File(dir, "conversation.jsonl.tmp")
+        tmp.writeText(messages.joinToString("") { AgentJson.encodeToString(it) + "\n" })
+        if (!tmp.renameTo(log)) { log.delete(); tmp.renameTo(log) }
+        cache.clear(); cache += messages
+    }
+
     /** The chat's frozen tool declarations (JSON array), or null before the chat starts. */
     fun tools(): String? = toolsFile.takeIf { it.exists() }?.readText()?.ifBlank { null }
 

@@ -21,6 +21,8 @@ sealed interface AgentEvent {
     data class Failed(val message: String) : AgentEvent
     /** The request failed on the network and is being retried; drop any partial streamed text. */
     data class Retrying(val attempt: Int, val maxAttempts: Int, val reason: String) : AgentEvent
+    /** Old history was trimmed and/or summarised to stay inside the context window. */
+    data class Compacted(val summarised: Boolean, val tokensBefore: Int, val tokensAfter: Int) : AgentEvent
     data object Finished : AgentEvent
 }
 
@@ -54,6 +56,7 @@ class Agent(
     private val retryDelaysMs: List<Long> = listOf(2_000, 5_000, 10_000),
     /** Extra tools (GitHub, plugins) offered to chats started from now on. */
     extraTools: List<ToolProvider> = emptyList(),
+    private val compaction: Compaction = Compaction(),
 ) {
     private val toolbox = Toolbox(listOf(CodingTools(workspace), LegacyWorkspaceTools(workspace)) + extraTools)
 
@@ -104,7 +107,15 @@ class Agent(
                 }
             }
             val requestModel = model()
-            val response = requestWithRetry(sessionId, requestModel, token, emit) ?: return
+            if (!compactIfNeeded(sessionId, requestModel, token, emit, force = false)) return
+            overflowed = false
+            val response = requestWithRetry(sessionId, requestModel, token, emit)
+                ?: if (overflowed && compactIfNeeded(sessionId, requestModel, token, emit, force = true)) {
+                    overflowed = false
+                    requestWithRetry(sessionId, requestModel, token, emit) ?: return
+                } else {
+                    return
+                }
             store.append(response.message)
             response.usage?.let { u ->
                 val record = ledger.record(sessionId, u, requestModel, requestId = response.requestId)
@@ -154,6 +165,7 @@ class Agent(
                 }
             } catch (e: LlmException) {
                 if (token.cancelled) { emit(AgentEvent.Failed("Stopped.")); return null }
+                if (Compaction.isContextOverflow(e) && !overflowed) { overflowed = true; return null }
                 val retryable = e.httpStatus == null || e.httpStatus == 429 || e.httpStatus >= 500
                 if (!retryable || attempt >= retryDelaysMs.size) {
                     emit(AgentEvent.Failed(friendly(e)))
@@ -165,6 +177,55 @@ class Agent(
                 if (token.cancelled) { emit(AgentEvent.Failed("Stopped.")); return null }
             }
         }
+    }
+
+    /** Set when the provider said the request was too long; the loop compacts and retries once. */
+    private var overflowed = false
+
+    /**
+     * Compacts when the context passes the threshold (or [force] after an overflow).
+     * Returns false only if the turn must stop (cancelled or the summary request failed hard).
+     */
+    private suspend fun compactIfNeeded(sessionId: String, model: String, token: CancelToken, emit: (AgentEvent) -> Unit, force: Boolean): Boolean {
+        val messages = store.messages()
+        val before = contextTokens(sessionId, messages)
+        if (!force && before < compaction.thresholdTokens) return true
+
+        // Step 2: trim oversized tool results; stop there if that's enough.
+        val pruned = compaction.prune(messages)
+        if (pruned != null && !force && compaction.estimate(pruned) < compaction.thresholdTokens) {
+            store.replaceAll(pruned)
+            emit(AgentEvent.Compacted(false, before, compaction.estimate(pruned)))
+            return true
+        }
+        val base = pruned ?: messages
+        val tail = compaction.tailStart(base) ?: return true
+
+        // Step 3: summarise. Replay the history exactly as sent (cached prefix) plus one instruction.
+        // After an overflow the full history is too long even to summarise, so start from the trimmed one.
+        val request = (if (force) base else messages) + ChatMessage.user(Compaction.INSTRUCTION)
+        val response = try {
+            runInterruptible { llm.complete(sessionId, model, request, chatTools(), token) {} }
+        } catch (e: LlmException) {
+            if (token.cancelled) { emit(AgentEvent.Failed("Stopped.")); return false }
+            emit(AgentEvent.Failed("Couldn't summarise the long conversation: ${e.message}. Start a new chat to continue."))
+            return false
+        }
+        response.usage?.let { u -> onUsage(ledger.record("$sessionId:compact", u, model, requestId = response.requestId), response.rawUsage) }
+        val summary = response.message.content?.takeIf { it.isNotBlank() }
+            ?: run { emit(AgentEvent.Failed("The summary came back empty. Start a new chat to continue.")); return false }
+        val rebuilt = compaction.rebuild(base, summary, tail)
+        store.replaceAll(rebuilt)
+        emit(AgentEvent.Compacted(true, before, compaction.estimate(rebuilt)))
+        return true
+    }
+
+    /** Current context size: the last request's real token count plus an estimate for what came after it. */
+    private fun contextTokens(sessionId: String, messages: List<ChatMessage>): Int {
+        val last = ledger.turns(sessionId).lastOrNull() ?: return compaction.estimate(messages)
+        val lastAssistant = messages.indexOfLast { it.role == "assistant" }
+        val after = if (lastAssistant >= 0) messages.subList(lastAssistant + 1, messages.size) else emptyList()
+        return (last.usage.inputTokens + last.usage.outputTokens).toInt() + compaction.estimate(after)
     }
 
     private fun friendly(e: LlmException): String = when (e.httpStatus) {
