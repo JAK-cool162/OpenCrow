@@ -31,7 +31,7 @@ class DeepSeekClientTest {
 
     @Test fun parsesStreamedTextToolCallsAndCacheUsage() {
         serve(200, listOf(
-            """{"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"plan"}}]}""",
+            """{"id":"resp-42","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"plan"}}]}""",
             """{"choices":[{"index":0,"delta":{"content":"Let me "}}]}""",
             """{"choices":[{"index":0,"delta":{"content":"look."}}]}""",
             """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"pa"}}]}}]}""",
@@ -50,6 +50,8 @@ class DeepSeekClientTest {
         assertEquals(1152L, r.usage!!.cacheHitTokens)
         assertEquals(48L, r.usage!!.cacheMissTokens)
         assertEquals("tool_calls", r.finishReason)
+        assertEquals("resp-42", r.requestId)
+        assertTrue(r.rawUsage!!.contains("\"prompt_cache_hit_tokens\":1152"))
         assertEquals(3, deltas.size)
         assertEquals("Bearer sk-test", seenHeaders["Authorization"])
         assertEquals("sess-1", seenHeaders["x-deepseek-harness-session-id"])

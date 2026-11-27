@@ -134,11 +134,12 @@ private fun App(vm: MainViewModel = viewModel()) {
         SetupScreen(vm)
         return
     }
-    BackHandler(enabled = vm.screen != Screen.Chat) { vm.screen = if (vm.screen == Screen.Preview) vm.previewReturn else Screen.Chat }
+    BackHandler(enabled = vm.screen != Screen.Chat) { vm.screen = when (vm.screen) { Screen.Preview -> vm.previewReturn; Screen.Usage -> Screen.Settings; else -> Screen.Chat } }
     when (vm.screen) {
         Screen.Chat -> HomeScreen(vm)
         Screen.Settings -> SettingsScreen(vm)
         Screen.Files -> FilesScreen(vm)
         Screen.Preview -> PreviewScreen(vm)
+        Screen.Usage -> UsageScreen(vm)
     }
 }

@@ -47,7 +47,7 @@ class Agent(
     private val model: () -> String,
     private val systemPrompt: String,
     private val maxSteps: Int = 50,
-    private val onUsage: (TurnRecord) -> Unit = {},
+    private val onUsage: (TurnRecord, String?) -> Unit = { _, _ -> },
     private val retryDelaysMs: List<Long> = listOf(2_000, 5_000, 10_000),
 ) {
     @Volatile private var cancel: CancelToken? = null
@@ -87,8 +87,8 @@ class Agent(
             val response = requestWithRetry(sessionId, requestModel, token, emit) ?: return
             store.append(response.message)
             response.usage?.let { u ->
-                val record = ledger.record(sessionId, u, requestModel)
-                onUsage(record)
+                val record = ledger.record(sessionId, u, requestModel, requestId = response.requestId)
+                onUsage(record, response.rawUsage)
                 emit(AgentEvent.StepCompleted(record))
             }
             val calls = response.message.toolCalls.orEmpty()

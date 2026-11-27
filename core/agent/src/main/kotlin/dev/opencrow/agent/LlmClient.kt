@@ -20,7 +20,15 @@ sealed interface LlmDelta {
     data class Reasoning(val text: String) : LlmDelta
 }
 
-data class LlmResponse(val message: ChatMessage, val usage: Usage?, val finishReason: String?)
+data class LlmResponse(
+    val message: ChatMessage,
+    val usage: Usage?,
+    val finishReason: String?,
+    /** Provider's response id (same on every chunk of one response). */
+    val requestId: String? = null,
+    /** The provider's usage object exactly as sent, for checking our numbers against its dashboard. */
+    val rawUsage: String? = null,
+)
 
 class LlmException(message: String, val httpStatus: Int? = null) : Exception(message)
 
@@ -114,6 +122,8 @@ class SseAccumulator {
     private val reasoning = StringBuilder()
     private val calls = sortedMapOf<Int, PartialCall>()
     private var usage: Usage? = null
+    private var rawUsage: String? = null
+    private var id: String? = null
     private var finish: String? = null
 
     private class PartialCall(var id: String = "", var name: String = "", val args: StringBuilder = StringBuilder())
@@ -132,7 +142,9 @@ class SseAccumulator {
 
     fun accept(chunk: JsonObject, onDelta: (LlmDelta) -> Unit) {
         chunk["error"]?.let { throw LlmException("API error: $it") }
+        chunk["id"]?.jsonPrimitive?.contentOrNull?.let { if (id == null) id = it }
         (chunk["usage"] as? JsonObject)?.let { u ->
+            rawUsage = u.toString()
             fun n(key: String) = u[key]?.jsonPrimitive?.longOrNull ?: 0L
             val prompt = n("prompt_tokens")
             val hit = n("prompt_cache_hit_tokens")
@@ -170,7 +182,7 @@ class SseAccumulator {
             reasoningContent = reasoning.takeIf { it.isNotEmpty() }?.toString(),
             toolCalls = toolCalls.ifEmpty { null },
         )
-        return LlmResponse(message, usage, finish)
+        return LlmResponse(message, usage, finish, id, rawUsage)
     }
 }
 

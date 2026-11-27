@@ -92,4 +92,12 @@ class CostTest {
         ledger.record("s", Usage(0, 1_000_000, 0), "deepseek-flash", Instant.parse("2026-11-25T12:00:00Z"))
         assertEquals(0.3 + 0.15, ledger.totalCostUsd(), 1e-9)
     }
+
+    @Test fun sameRequestIdIsRecordedOnce() {
+        val ledger = CostLedger(fixed)
+        ledger.record("s", Usage(100, 10, 5), "m", requestId = "r1")
+        ledger.record("s", Usage(100, 10, 5), "m", requestId = "r1")
+        ledger.record("s", Usage(100, 10, 5), "m", requestId = "r2")
+        assertEquals(2, ledger.turns("s").size)
+    }
 }

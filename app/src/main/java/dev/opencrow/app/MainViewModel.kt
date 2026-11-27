@@ -31,7 +31,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
-enum class Screen { Chat, Settings, Files, Preview }
+enum class Screen { Chat, Settings, Files, Preview, Usage }
 
 data class PendingApproval(val call: ToolCall, val outsideProject: Boolean, val answer: CompletableDeferred<Boolean>)
 
@@ -174,7 +174,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             approver = Approver { call -> approve(call, workspace) },
             model = { settings.model },
             systemPrompt = Agent.defaultSystemPrompt(name),
-            onUsage = { usageLog.append(UsageEntry(it.sessionId, it.usage, it.model, it.at)) },
+            onUsage = { r, raw -> usageLog.append(UsageEntry(r.sessionId, r.usage, r.model, r.at, r.requestId), raw) },
         )
     }
 
@@ -339,7 +339,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun rebuildLedger() {
         ledger = CostLedger()
-        usageLog.load().forEach { e -> ledger.record(e.sessionId, e.usage, e.model, e.at) }
+        usageLog.load().forEach { e -> ledger.record(e.sessionId, e.usage, e.model, e.at, e.requestId) }
         refreshCost()
     }
 
@@ -391,6 +391,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         return true
     }
+
+    /** Every recorded request, newest first, with DeepSeek's raw usage where we have it. */
+    fun usageEntries(): Pair<List<UsageEntry>, Map<String, String>> = usageLog.load().asReversed() to usageLog.rawById()
 
     val versionName: String get() = Updater.currentVersionName(ctx)
 }

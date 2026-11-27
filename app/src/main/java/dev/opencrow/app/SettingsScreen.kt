@@ -124,7 +124,11 @@ fun SettingsScreen(vm: MainViewModel) {
                         savedNote = "Limit saved."
                     }) { Text("Save") }
                 }
-                OutlinedButton(onClick = { vm.resetSpending() }) { Text("Reset spending counter") }
+                Row {
+                    OutlinedButton(onClick = { vm.screen = Screen.Usage }) { Text("Request log") }
+                    Spacer(Modifier.padding(4.dp))
+                    OutlinedButton(onClick = { vm.resetSpending() }) { Text("Reset counter") }
+                }
                 Text(
                     "Prices are built in from DeepSeek's price list, including half-price off-peak hours.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

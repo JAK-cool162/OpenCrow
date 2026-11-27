@@ -92,20 +92,50 @@ class SettingsStore(context: Context) {
         .apply()
 }
 
-data class UsageEntry(val sessionId: String, val usage: Usage, val model: String, val at: Instant)
+data class UsageEntry(
+    val sessionId: String,
+    val usage: Usage,
+    val model: String,
+    val at: Instant,
+    /** DeepSeek's response id; lets duplicates be dropped and lines matched to the dashboard. */
+    val requestId: String? = null,
+)
 
-/** Every request's token usage, one CSV line each: `sessionId,hit,miss,output,model,epochSeconds`. */
+/**
+ * Every request's token usage, one CSV line each:
+ * `sessionId,hit,miss,output,model,epochSeconds[,requestId]`.
+ * The provider's raw usage objects go to a separate `*-raw.jsonl` file for checking.
+ */
 class UsageLog(private val file: File) {
-    fun load(): List<UsageEntry> = if (!file.exists()) emptyList() else file.readLines().mapNotNull { line ->
-        val p = line.split(',')
-        if (p.size != 6) null else runCatching {
-            UsageEntry(p[0], Usage(p[1].toLong(), p[2].toLong(), p[3].toLong()), p[4], Instant.ofEpochSecond(p[5].toLong()))
-        }.getOrNull()
+    private val raw = File(file.parentFile, file.nameWithoutExtension + "-raw.jsonl")
+
+    fun load(): List<UsageEntry> {
+        if (!file.exists()) return emptyList()
+        val seen = HashSet<String>()
+        return file.readLines().mapNotNull { line ->
+            val p = line.split(',')
+            if (p.size != 6 && p.size != 7) return@mapNotNull null
+            val e = runCatching {
+                UsageEntry(p[0], Usage(p[1].toLong(), p[2].toLong(), p[3].toLong()), p[4], Instant.ofEpochSecond(p[5].toLong()), p.getOrNull(6)?.ifBlank { null })
+            }.getOrNull() ?: return@mapNotNull null
+            if (e.requestId != null && !seen.add(e.requestId)) null else e
+        }
     }
 
-    fun append(e: UsageEntry) = file.appendText(
-        "${e.sessionId},${e.usage.cacheHitTokens},${e.usage.cacheMissTokens},${e.usage.outputTokens},${e.model},${e.at.epochSecond}\n",
-    )
+    fun append(e: UsageEntry, rawUsage: String?) {
+        file.appendText(
+            "${e.sessionId},${e.usage.cacheHitTokens},${e.usage.cacheMissTokens},${e.usage.outputTokens},${e.model},${e.at.epochSecond},${e.requestId.orEmpty()}\n",
+        )
+        if (rawUsage != null) runCatching {
+            raw.appendText("{\"t\":${e.at.epochSecond},\"id\":\"${e.requestId.orEmpty()}\",\"usage\":$rawUsage}\n")
+        }
+    }
 
-    fun clear() { file.delete() }
+    /** Raw usage JSON keyed by request id. */
+    fun rawById(): Map<String, String> = if (!raw.exists()) emptyMap() else raw.readLines().mapNotNull { line ->
+        val id = Regex("\"id\":\"([^\"]*)\"").find(line)?.groupValues?.get(1)?.ifBlank { null } ?: return@mapNotNull null
+        id to line.substringAfter("\"usage\":").removeSuffix("}")
+    }.toMap()
+
+    fun clear() { file.delete(); raw.delete() }
 }
