@@ -2,42 +2,45 @@
 
 ```
 OpenCrow/
-├── app/              Android shell (Kotlin + Jetpack Compose). UI only.
+├── app/              Android app (Kotlin + Jetpack Compose): screens, settings, key storage
 ├── core/
-│   ├── cost/         Usage, PriceTable, CostLedger, BudgetGuard. Plain Kotlin/JVM.
-│   └── runtime/      dsh SDK protocol, session reuse, prompt policy. Plain Kotlin/JVM.
-├── runtime/
-│   └── dsh.version   Pinned DeepSeek Harness (npm @deepseek-ai/dsh) version.
+│   ├── agent/        Agent loop, DeepSeek client, tools, conversation store. Plain Kotlin/JVM.
+│   └── cost/         Usage, PriceTable, CostLedger, BudgetGuard. Plain Kotlin/JVM.
+├── .github/workflows Builds and tests the APK on every push
 └── docs/
 ```
 
-## Base: DeepSeek Harness
+## Agent
 
-OpenCrow uses [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-(`dsh`, MIT) as its agent engine. It isn't forked or copied: the app runs a pinned
-`dsh` release in `--profile sdk` mode and talks to it with JSON-RPC over stdio.
-That keeps upstream improvements easy to adopt, while the Android side is our own
-work.
+`core/agent` is OpenCrow's own agent. It borrows DeepSeek Harness's caching rules
+(see [cost-and-caching.md](cost-and-caching.md)) but no code, so it runs natively
+on Android: no Linux userspace, no Node.js.
 
-OpenCrow's own parts:
+- `Agent`: send history → stream reply → run tool calls → append results → repeat
+  (max 50 steps per message). The budget is checked before every request.
+- `DeepSeekClient`: OpenAI-compatible `/chat/completions` with SSE streaming over
+  `HttpURLConnection`. Reads `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`.
+- `Workspace`: `read_file`, `write_file`, `edit_file`, `list_dir`, `search`,
+  `run_shell`. Every path is confined to the project folder. Output is capped at 20k chars.
+- `ConversationStore`: append-only `conversation.jsonl` + `session-id` per project.
 
-- **Session lifecycle** that keeps DeepSeek's prompt cache warm (see
-  [cost-and-caching.md](cost-and-caching.md)).
-- **Spend control**: cost ledger, hard budget stop, cache-health alarm.
-- **Android app**: UI, project storage, runtime install.
+## App
+
+- Projects live in the app's external files folder
+  (`Android/data/dev.opencrow.app/files/projects/<name>`); conversations live in
+  private storage.
+- The API key is encrypted with an Android Keystore AES-GCM key.
+- File reads never ask. Writes and edits run without asking by default; shell
+  commands ask first. Both can be changed in Settings.
 
 ## Why the core is plain Kotlin
 
-`core/*` has no Android dependencies, so the logic that decides cost (session
-reuse, prompt checks, budget) can be tested on any JDK 17+ machine with
-`./gradlew test`, without an emulator or Android SDK. `settings.gradle.kts` only
-includes `:app` when an Android SDK is configured.
+Everything that decides cost can be tested on any JDK 17+ machine with
+`./gradlew test`. `settings.gradle.kts` only includes `:app` when an Android SDK
+is present.
 
 ## Not built yet
 
-- Linux userspace on the device for running `dsh` (Node.js runtime + install).
-- Process transport: a `LineTransport` over the `dsh` process's stdin/stdout,
-  and parsing `session.event` / `session.status` notifications, including
-  provider usage, into `CostLedger`.
-- Persistent `SessionStore` (e.g. DataStore) and API key storage (Android Keystore).
-- Agent chat UI, cost display, budget settings.
+- Foreground service, so long runs survive the app going to the background.
+- Compaction for very long chats.
+- git, Python or Node inside projects (the Android shell only has toybox tools).

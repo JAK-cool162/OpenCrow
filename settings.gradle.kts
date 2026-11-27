@@ -18,7 +18,7 @@ rootProject.name = "OpenCrow"
 
 // Pure Kotlin/JVM modules: all agent, session and cost logic. Testable without an Android SDK.
 include(":core:cost")
-include(":core:runtime")
+include(":core:agent")
 
 // Android shell. Skipped automatically when no Android SDK is configured, so the
 // core modules still build and test on any machine (CI, cloud, laptop without Studio).

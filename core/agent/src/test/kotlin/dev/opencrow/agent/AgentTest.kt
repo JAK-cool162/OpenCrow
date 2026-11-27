@@ -1,0 +1,142 @@
+package dev.opencrow.agent
+
+import dev.opencrow.cost.BudgetGuard
+import dev.opencrow.cost.CostLedger
+import dev.opencrow.cost.PriceTable
+import dev.opencrow.cost.Usage
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class AgentTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    /** Scripted model: returns queued responses and records every request it got. */
+    private class FakeLlm(vararg replies: ChatMessage) : LlmClient {
+        val queue = ArrayDeque(replies.toList())
+        val requests = mutableListOf<List<String>>()
+        val toolPayloads = mutableListOf<String>()
+        val sessionIds = mutableListOf<String>()
+        override fun complete(sessionId: String, model: String, messages: List<ChatMessage>, tools: JsonArray, cancel: CancelToken, onDelta: (LlmDelta) -> Unit): LlmResponse {
+            requests += messages.map(RequestBody::wireMessage)
+            toolPayloads += tools.toString()
+            sessionIds += sessionId
+            val reply = queue.removeFirst()
+            reply.content?.let { onDelta(LlmDelta.Text(it)) }
+            return LlmResponse(reply, Usage(0, 1000, 50), "stop")
+        }
+    }
+
+    private fun assistant(text: String) = ChatMessage("assistant", text)
+    private fun callTool(id: String, name: String, args: String) =
+        ChatMessage("assistant", "", toolCalls = listOf(ToolCall(id, function = FunctionCall(name, args))))
+
+    private val prices = PriceTable(0.1, 1.0, 2.0)
+
+    private fun agent(dir: File, llm: LlmClient, approve: Boolean = true, ledger: CostLedger = CostLedger(prices), limit: Double = 100.0) = Agent(
+        store = ConversationStore(File(dir, "conv")),
+        llm = llm,
+        workspace = Workspace(File(dir, "ws")),
+        ledger = ledger,
+        guard = BudgetGuard(ledger, limit),
+        approver = { approve },
+        model = { "deepseek-chat" },
+        systemPrompt = Agent.defaultSystemPrompt("demo"),
+    )
+
+    private fun runTurn(a: Agent, text: String): List<AgentEvent> {
+        val events = mutableListOf<AgentEvent>()
+        runBlocking { a.send(text) { events += it } }
+        return events
+    }
+
+    private fun assertEachRequestExtendsThePrevious(requests: List<List<String>>) {
+        for (i in 1 until requests.size) {
+            val prev = requests[i - 1]
+            val next = requests[i]
+            assertTrue("request $i is shorter than request ${i - 1}", next.size > prev.size)
+            assertEquals("request $i rewrote earlier messages", prev, next.subList(0, prev.size))
+        }
+    }
+
+    @Test fun everyRequestIsAPrefixExtensionOfTheLast() {
+        val dir = tmp.newFolder()
+        val llm = FakeLlm(
+            callTool("c1", "write_file", """{"path":"a.txt","content":"hello"}"""),
+            callTool("c2", "read_file", """{"path":"a.txt"}"""),
+            assistant("done"),
+            assistant("second answer"),
+        )
+        val a = agent(dir, llm)
+        runTurn(a, "make a file")
+        runTurn(a, "thanks")
+        assertEquals(4, llm.requests.size)
+        assertEachRequestExtendsThePrevious(llm.requests)
+        assertEquals(1, llm.toolPayloads.toSet().size)
+        assertEquals(1, llm.sessionIds.toSet().size)
+        assertEquals("hello", File(dir, "ws/a.txt").readText())
+    }
+
+    @Test fun prefixSurvivesAppRestart() {
+        val dir = tmp.newFolder()
+        val first = FakeLlm(assistant("hi"))
+        runTurn(agent(dir, first), "hello")
+        val second = FakeLlm(assistant("again"))
+        runTurn(agent(dir, second), "still there?") // new Agent + store, same files
+        assertEachRequestExtendsThePrevious(first.requests + second.requests)
+        assertEquals(first.sessionIds.single(), second.sessionIds.single())
+    }
+
+    @Test fun systemPromptIsSentOnceAndFirst() {
+        val dir = tmp.newFolder()
+        val llm = FakeLlm(assistant("a"), assistant("b"))
+        val a = agent(dir, llm)
+        runTurn(a, "one")
+        runTurn(a, "two")
+        val roles = ConversationStore(File(dir, "conv")).messages().map { it.role }
+        assertEquals(listOf("system", "user", "assistant", "user", "assistant"), roles)
+    }
+
+    @Test fun declinedActionIsReportedToTheModel() {
+        val dir = tmp.newFolder()
+        val llm = FakeLlm(callTool("c1", "run_shell", """{"command":"echo hi"}"""), assistant("ok"))
+        runTurn(agent(dir, llm, approve = false), "run it")
+        val toolMsg = ConversationStore(File(dir, "conv")).messages().first { it.role == "tool" }
+        assertTrue(toolMsg.content!!.contains("declined"))
+    }
+
+    @Test fun repairsAToolRoundCutOffByAppDeath() {
+        val dir = tmp.newFolder()
+        val store = ConversationStore(File(dir, "conv"))
+        store.append(ChatMessage.system("s"))
+        store.append(ChatMessage.user("u"))
+        store.append(callTool("c9", "run_shell", """{"command":"sleep 100"}""")) // app died here
+        val llm = FakeLlm(assistant("recovered"))
+        runTurn(agent(dir, llm), "are you there?")
+        val msgs = llm.requests.single()
+        assertTrue(msgs[3].contains("\"tool_call_id\":\"c9\""))
+        assertTrue(msgs[4].contains("are you there?"))
+    }
+
+    @Test fun stopsAtSpendingLimit() {
+        val dir = tmp.newFolder()
+        val ledger = CostLedger(prices)
+        val a = agent(dir, FakeLlm(assistant("x")), ledger = ledger, limit = 0.001)
+        ledger.record(ConversationStore(File(dir, "conv")).sessionId, Usage(0, 10_000, 0))
+        val events = runTurn(a, "hi")
+        assertTrue(events.any { it is AgentEvent.Failed && it.message.contains("Spending limit") })
+    }
+
+    @Test fun reasoningIsOnlyResentWithToolCalls() {
+        val withTools = ChatMessage("assistant", "", reasoningContent = "think", toolCalls = listOf(ToolCall("c", function = FunctionCall("list_dir", "{}"))))
+        val plain = ChatMessage("assistant", "answer", reasoningContent = "think")
+        assertTrue(RequestBody.wireMessage(withTools).contains("reasoning_content"))
+        assertFalse(RequestBody.wireMessage(plain).contains("reasoning_content"))
+    }
+}

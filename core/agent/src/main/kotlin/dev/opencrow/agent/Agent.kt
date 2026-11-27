@@ -1,0 +1,151 @@
+package dev.opencrow.agent
+
+import dev.opencrow.cost.BudgetGuard
+import dev.opencrow.cost.BudgetVerdict
+import dev.opencrow.cost.CostLedger
+import dev.opencrow.cost.TurnRecord
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+
+sealed interface AgentEvent {
+    data class TextDelta(val text: String) : AgentEvent
+    data class ReasoningDelta(val text: String) : AgentEvent
+    data class ToolStarted(val callId: String, val name: String, val arguments: String) : AgentEvent
+    data class ToolFinished(val callId: String, val name: String, val result: ToolResult) : AgentEvent
+    data class StepCompleted(val record: TurnRecord) : AgentEvent
+    data class Warning(val verdict: BudgetVerdict) : AgentEvent
+    data class Failed(val message: String) : AgentEvent
+    data object Finished : AgentEvent
+}
+
+/** Decides whether a tool call that changes something may run. */
+fun interface Approver {
+    suspend fun approve(call: ToolCall): Boolean
+}
+
+/**
+ * The agent loop: send history, run requested tools, append results, repeat.
+ *
+ * Cache rules (taken from DeepSeek Harness):
+ *  1. History is append-only. Nothing already sent is ever edited or reordered.
+ *  2. The system prompt is written once, as the first message, and never changes.
+ *  3. The tool list is a constant ([Workspace.DEFINITIONS]).
+ *  4. One stable session id per project ([ConversationStore.sessionId]).
+ *  5. The user's text goes in unchanged: no pasted history, no timestamps up front.
+ */
+class Agent(
+    private val store: ConversationStore,
+    private val llm: LlmClient,
+    private val workspace: Workspace,
+    private val ledger: CostLedger,
+    private val guard: BudgetGuard?,
+    private val approver: Approver,
+    private val model: () -> String,
+    private val systemPrompt: String,
+    private val maxSteps: Int = 50,
+    private val onUsage: (TurnRecord) -> Unit = {},
+) {
+    @Volatile private var cancel: CancelToken? = null
+
+    val isRunning: Boolean get() = cancel != null
+
+    fun stop() { cancel?.cancel() }
+
+    suspend fun send(userText: String, emit: (AgentEvent) -> Unit) = withContext(Dispatchers.IO) {
+        val token = CancelToken()
+        cancel = token
+        try {
+            repairInterruptedToolRound()
+            if (store.messages().isEmpty()) store.append(ChatMessage.system(systemPrompt))
+            store.append(ChatMessage.user(userText))
+            loop(token, emit)
+        } finally {
+            cancel = null
+            emit(AgentEvent.Finished)
+        }
+    }
+
+    private suspend fun loop(token: CancelToken, emit: (AgentEvent) -> Unit) {
+        val sessionId = store.sessionId
+        repeat(maxSteps) {
+            guard?.check(sessionId)?.forEach { v ->
+                when (v) {
+                    is BudgetVerdict.Stop -> {
+                        emit(AgentEvent.Failed("Spending limit reached: $%.4f of $%.2f. Raise it in Settings.".format(v.spentUsd, v.limitUsd)))
+                        return
+                    }
+                    BudgetVerdict.Ok -> Unit
+                    else -> emit(AgentEvent.Warning(v))
+                }
+            }
+            val response = try {
+                runInterruptible {
+                    llm.complete(sessionId, model(), store.messages(), Workspace.DEFINITIONS, token) { d ->
+                        when (d) {
+                            is LlmDelta.Text -> emit(AgentEvent.TextDelta(d.text))
+                            is LlmDelta.Reasoning -> emit(AgentEvent.ReasoningDelta(d.text))
+                        }
+                    }
+                }
+            } catch (e: LlmException) {
+                emit(AgentEvent.Failed(if (token.cancelled) "Stopped." else e.message ?: "request failed"))
+                return
+            }
+            store.append(response.message)
+            response.usage?.let { u ->
+                val record = ledger.record(sessionId, u)
+                onUsage(record)
+                emit(AgentEvent.StepCompleted(record))
+            }
+            val calls = response.message.toolCalls.orEmpty()
+            if (calls.isEmpty()) return
+            for (call in calls) {
+                if (token.cancelled) {
+                    store.append(ChatMessage.tool(call.id, "Cancelled by the user before running."))
+                    continue
+                }
+                emit(AgentEvent.ToolStarted(call.id, call.function.name, call.function.arguments))
+                val result = if (call.function.name in Workspace.READ_ONLY || approver.approve(call)) {
+                    runInterruptible { workspace.run(call.function.name, call.function.arguments) }
+                } else {
+                    ToolResult("The user declined this action.", isError = true)
+                }
+                store.append(ChatMessage.tool(call.id, result.text))
+                emit(AgentEvent.ToolFinished(call.id, call.function.name, result))
+            }
+            if (token.cancelled) {
+                emit(AgentEvent.Failed("Stopped."))
+                return
+            }
+        }
+        emit(AgentEvent.Failed("Stopped after $maxSteps steps. Send another message to continue."))
+    }
+
+    /** If the app died mid tool round, answer the open calls (by appending) so the history stays valid. */
+    private fun repairInterruptedToolRound() {
+        val messages = store.messages()
+        val lastAssistant = messages.indexOfLast { it.role == "assistant" }
+        if (lastAssistant < 0) return
+        val answered = messages.drop(lastAssistant + 1).mapNotNull { it.toolCallId }.toSet()
+        messages[lastAssistant].toolCalls.orEmpty().filter { it.id !in answered }.forEach {
+            store.append(ChatMessage.tool(it.id, "Interrupted: the app stopped before this ran."))
+        }
+    }
+
+    companion object {
+        /** Fixed per project. No dates, no device state, nothing that changes. */
+        fun defaultSystemPrompt(projectName: String): String = """
+            You are OpenCrow, a coding agent running on the user's Android phone.
+            You work inside the project "$projectName". All paths are relative to the project root.
+
+            Tools: read_file, write_file, edit_file, list_dir, search, run_shell.
+            - Read a file before you edit it. Use edit_file for small changes and write_file for new files.
+            - run_shell uses the Android system shell (toybox). Common commands like ls, cat, grep, sed,
+              find, mkdir and cp exist. git, python, node and compilers are usually not installed.
+            - Keep tool output small: use search and line ranges instead of reading huge files.
+
+            Be direct. When a task is done, say what you changed in a few lines.
+        """.trimIndent()
+    }
+}

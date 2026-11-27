@@ -1,7 +1,6 @@
 OpenCrow
 Licensed under the Apache License, Version 2.0.
 
-This project runs DeepSeek Harness (https://github.com/deepseek-ai/deepseek-harness)
-as an external, separately installed component. DeepSeek Harness is
-Copyright (c) 2026 DeepSeek and licensed under the MIT License.
-No DeepSeek Harness source code is included in this repository.
+OpenCrow's prompt-cache design follows the approach documented in DeepSeek Harness
+(https://github.com/deepseek-ai/deepseek-harness), Copyright (c) 2026 DeepSeek,
+MIT License. No DeepSeek Harness source code is included in this repository.

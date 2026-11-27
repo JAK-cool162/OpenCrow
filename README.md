@@ -1,14 +1,14 @@
 # OpenCrow
-A coding agent harness for Android devices, built on
-[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) and designed
-around one constraint: **keep the prompt cache warm and API costs low.**
+A coding agent for Android phones, using DeepSeek. It follows the caching rules of
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) and is built
+around one goal: **keep the prompt cache warm and API costs low.**
 
 ## Why
 
 Existing Android harnesses start a new agent session for every message and paste
 the chat history back into the prompt, so nearly every token is billed at the
-cache-miss price. OpenCrow keeps one long-lived session per project, resumes it
-after restarts, and refuses to send once your budget is reached.
+cache-miss price. OpenCrow only ever adds to a project's history, keeps the
+system prompt and tools fixed, and refuses to send once your budget is reached.
 Details: [docs/cost-and-caching.md](docs/cost-and-caching.md).
 
 ## Layout
@@ -16,9 +16,8 @@ Details: [docs/cost-and-caching.md](docs/cost-and-caching.md).
 | Path | What |
 | --- | --- |
 | `app/` | Android app (Kotlin, Jetpack Compose) |
+| `core/agent/` | Agent loop, DeepSeek client, file and shell tools |
 | `core/cost/` | Token ledger, budget limit, cache-health check |
-| `core/runtime/` | DeepSeek Harness SDK protocol and session reuse |
-| `runtime/dsh.version` | Pinned DeepSeek Harness version |
 | `docs/` | [Architecture](docs/architecture.md), [cost and caching](docs/cost-and-caching.md) |
 
 ## Build
@@ -30,10 +29,19 @@ Requires JDK 17+.
 ./gradlew :app:assembleDebug # needs an Android SDK (ANDROID_HOME or local.properties)
 ```
 
+## Install
+
+Every push builds a debug APK on GitHub Actions. Open the repository's **Actions** tab,
+pick the latest **Build APK** run, download `opencrow-debug-apk`, unzip it and install
+`app-debug.apk` (allow "install unknown apps" for your browser or file manager).
+
+First launch: paste your DeepSeek API key in Settings, enter the prices from
+DeepSeek's pricing page and a spending limit, then create a project.
+
 ## Status
 
-Early scaffold. The core session and cost logic is in place and tested; the on-device
-runtime and UI are not built yet.
+Early version. Works: chat, streaming, file and shell tools, approvals, cost and cache display,
+spending limit. Not yet: background runs, compaction for very long chats.
 
 ## License
 

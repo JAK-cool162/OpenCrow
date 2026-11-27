@@ -1,50 +1,74 @@
 # Cost and caching
 
-OpenCrow's main goal is to spend about what DeepSeek Harness spends on a desktop,
-not 10–14× more.
+OpenCrow's main goal is to cost about what DeepSeek Harness costs, not 10–14× more.
 
-## What went wrong in Mobile-Harness
+## How DeepSeek's prompt cache bills
 
-Mobile-Harness (`techjarves/Mobile-Harness`) runs `dsh` inside PRoot, but its
-`DshRuntimeBridge` breaks DeepSeek's prompt cache on every message:
+DeepSeek bills input tokens at two prices. When the start of a request matches
+text it saw recently, that matching part is a **cache hit** and costs a small
+fraction of the normal price. Everything from the first changed byte onward is a
+**cache miss** at the full price. An agent is cheap only if every request is
+*the previous request plus new text at the end*.
 
-1. **A new session for every message.** `startSession()` does
-   `UUID.randomUUID()` for each user message. In the DSH SDK protocol, `session/prompt`
-   with an unknown `sessionId` *lazily creates a new session*, so each message
-   starts with no cached context.
-2. **A new `dsh` process for every message.** The process is started, sent
-   `initialize` and one `session/prompt`, then shut down.
-3. **History pasted into the prompt.** `buildContextPrompt()` puts up to
-   160,000 characters of prior chat into a `<conversation_history>` block inside
-   the *user message*. That text is new to the cache each time, and the
-   sliding window shifts each turn, so even the earlier part of the prompt rarely matches.
-4. **Lost tool context.** The pasted history is plain `User:` / `Assistant:` text.
-   File reads and command output are gone, so the agent re-reads files and
-   reruns commands, which costs more tokens.
+## Why DeepSeek Harness is cheap
 
-As a result, almost all input tokens on every turn are billed at the cache-miss
-price, and there are more of them each turn.
+From its source (`deepseek-ai/deepseek-harness`):
 
-## What OpenCrow does instead
+1. **Append-only history.** Earlier messages are never rewritten. Every package
+   README must declare its "KV Cache effect": does it only add, or does it rewrite?
+2. **Fixed system prompt.** Instruction, skill or project-file changes are added
+   as new messages later in the history ("in-history system updates"). The top
+   prompt never changes.
+3. **Changing details go at the end.** The clock and elapsed time are added as
+   small messages per step, never written into the system prompt.
+4. **One durable session.** It's saved to disk, and a restart rebuilds the exact same bytes.
+5. **Session id header** `x-deepseek-harness-session-id` on every request.
+6. **Compaction that reuses the cache.** The summary request resends the
+   identical prefix plus one instruction. Old tool output and images are trimmed
+   in large, infrequent steps, not a little every turn.
+7. **One model per session.** A different model means a different, empty cache.
 
-| Rule | Where it is enforced |
+## Why Mobile-Harness is expensive
+
+It runs the same DSH with the same DeepSeek adapter, but around it
+(`DshRuntimeBridge.kt`):
+
+- It creates a **new random session id and a new `dsh` process for every
+  message**, so nothing is cached (breaks rules 4 and 5).
+- It **pastes up to 160,000 characters of old chat into each new message**,
+  which breaks rule 1. That text is new to the cache every time, and the sliding
+  window shifts its start each turn.
+- **Tool output is lost** between turns, so the agent re-reads files and reruns
+  commands.
+
+## What OpenCrow does
+
+OpenCrow has its own Kotlin agent (`core/agent`) that follows the same rules:
+
+| Rule | Code |
 | --- | --- |
-| One long-lived `dsh` process per project; `initialize` once | `DshSession` |
-| One stable session id per project, kept across messages and app restarts | `SessionRegistry` + `SessionStore` |
-| After a process restart, `session/resume` the saved session | `DshSession.onProcessRestarted()` |
-| A prompt is only the user's new message; pasted history is rejected | `PromptPolicy` |
-| Fixed time zone, so the request envelope doesn't change between turns | `DshSession.Config.timeZone` |
-| A new session starts only when the user picks "New chat" | `SessionRegistry.startFresh()` |
+| History is an append-only JSONL file per project | `ConversationStore` |
+| System prompt written once, first, never changed; no dates in it | `Agent.defaultSystemPrompt` |
+| Tool list is one constant literal | `Workspace.DEFINITIONS` |
+| Request JSON built by hand in fixed field order | `RequestBody` |
+| `reasoning_content` resend rule depends only on the message itself | `RequestBody.wireMessage` |
+| Stable session id per project, sent as a header | `ConversationStore.sessionId`, `DeepSeekClient` |
+| An interrupted tool round is fixed by *appending* results | `Agent.repairInterruptedToolRound` |
+| A new session only on "New chat" | `ConversationStore.reset` |
+
+`AgentTest.everyRequestIsAPrefixExtensionOfTheLast` and `prefixSurvivesAppRestart`
+check that each request contains the previous one unchanged at its start.
 
 ## Seeing it, and stopping it
 
-- `CostLedger` records cache-hit, cache-miss and output tokens separately for
-  every request, plus what the same tokens would have cost without caching.
-- `BudgetGuard` is checked before each request:
-  - `Warn` at 80% of the user's spending limit (configurable),
-  - `Stop` at the limit (the prompt is not sent),
-  - `CacheBroken` when a session's later turns have a cache hit rate below 50%,
-    which is the Mobile-Harness failure pattern, flagged early instead of found on the bill.
+- `CostLedger` stores cache-hit, cache-miss and output tokens for every request,
+  plus what they would have cost without the cache.
+- `BudgetGuard` is checked before every request: `Warn` at 80% of the limit,
+  `Stop` at the limit (nothing is sent), and `CacheBroken` when later turns of a
+  chat have a cache hit rate below 50%.
+- Prices are entered by the user from DeepSeek's pricing page; none are hardcoded.
 
-Prices are **not hardcoded**. The user enters them from DeepSeek's current
-price page (`PriceTable`), because they change.
+## Not yet done
+
+- Compaction for very long chats (currently the full history is sent; DeepSeek's
+  1M-token context makes this rarely needed in practice, but costs grow).
