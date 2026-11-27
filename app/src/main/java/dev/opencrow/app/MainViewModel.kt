@@ -82,6 +82,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val conversationsRoot = File(app.filesDir, "conversations").apply { mkdirs() }
 
     var screen by mutableStateOf(Screen.Chat)
+    /** Settings tab: 0 Models, 1 Providers, 2 Theme, 3 Misc. */
+    var settingsTab by mutableStateOf(0)
     var settings by mutableStateOf(settingsStore.load()); private set
     var hasApiKey by mutableStateOf(vault.get() != null); private set
     /** Set once the user has been through the setup screen. */
@@ -117,6 +119,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var githubLogin by mutableStateOf(ctx.getSharedPreferences("ui", 0).getString("githubLogin", null)?.takeIf { githubVault.get() != null }); private set
     var githubSignIn by mutableStateOf<GitHubSignIn>(GitHubSignIn.Idle); private set
     private var signInJob: kotlinx.coroutines.Job? = null
+    val providerStore = ProviderStore(app)
+    val providers = mutableStateListOf<ProviderEntry>().apply { addAll(providerStore.load()) }
+    private val pricer = AppPricer { providers.toList() }
+    /** The model for the message being processed (the router can choose per message). */
+    @Volatile private var currentModel: String = settingsStore.load().model
     val linux = LinuxEnv(app)
     /** The open chat's subagent tool (declared before init: buildAgent sets it during startup). */
     private var subagents: SubagentTools? = null
@@ -128,7 +135,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var recording by mutableStateOf<RecordRequest?>(null); private set
     val plugins = mutableStateListOf<PluginTools.Plugin>()
 
-    private var ledger = CostLedger()
+    private var ledger = CostLedger(AppPricer { emptyList() })
     private var agent: Agent? = null
     private var store: ConversationStore? = null
 
@@ -297,13 +304,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val base = listOfNotNull(
             if (github) GitHubTools({ githubVault.get() }, workspace) else null,
             PluginTools(pluginsDir, workspace),
-            WebTools(workspace, AndroidImageEncoder, visionAvailable = { settings.model == DeepSeekPricing.FLASH }),
-            RecordTools(workspace, ::record) { v -> if (settings.model == DeepSeekPricing.FLASH) videoFrameForModel(v, ctx.cacheDir) else null },
+            WebTools(workspace, AndroidImageEncoder, visionAvailable = { canSee(currentModel) }),
+            RecordTools(workspace, ::record) { v -> if (canSee(currentModel)) videoFrameForModel(v, ctx.cacheDir) else null },
             if (linux.installed) dev.opencrow.agent.LinuxTools { command, secs, workdir ->
                 linux.run(File(projectsRoot, name), if (storageReady) File("/storage") else null, command, secs, workdir)
             } else null,
         )
-        val llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL, effort = { settings.thinking })
+        val deepseek = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL, effort = { settings.thinking })
+        val llm = dev.opencrow.agent.RoutingLlmClient(deepseek) { id -> providerClient(id) }
         val guard = BudgetGuard(ledger, settings.limitUsd)
         val approver = Approver { call -> approve(call, workspace) }
         val onUsage: (dev.opencrow.cost.TurnRecord, String?) -> Unit = { r, raw -> usageLog.append(UsageEntry(r.sessionId, r.usage, r.model, r.at, r.requestId), raw) }
@@ -311,7 +319,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Helpers share the project, tools, budget and approvals, but not the subagent tool itself.
         val subs = SubagentTools(subDir, { cs ->
             cs.useSessionId("${s.sessionId}:sub:${System.currentTimeMillis().toString(36)}")
-            Agent(cs, llm, workspace, ledger, guard, approver, { settings.model }, SubagentTools.systemPrompt(name),
+            Agent(cs, llm, workspace, ledger, guard, approver, { currentModel }, SubagentTools.systemPrompt(name),
                 maxSteps = 30, onUsage = onUsage, extraTools = base)
         }) { description, e ->
             viewModelScope.launch(Dispatchers.Main) {
@@ -331,7 +339,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ledger = ledger,
             guard = guard,
             approver = approver,
-            model = { settings.model },
+            model = { currentModel },
             systemPrompt = Agent.defaultSystemPrompt(name, github = github, linux = linux.installed),
             onUsage = onUsage,
         )
@@ -429,11 +437,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val a = agent ?: return
         val s = store ?: return
         if ((text.isBlank() && pendingImages.isEmpty()) || running || addingImages) return
-        if (!hasApiKey) { error = "Add your DeepSeek API key in Settings first."; return }
-        if (pendingImages.isNotEmpty() && settings.model != DeepSeekPricing.FLASH) {
-            error = "DeepSeek V4 Pro can't see images. Switch to Flash in the model menu to send them."
+        val model = pickModel(text, pendingImages.isNotEmpty())
+        if (ModelIds.isDeepSeek(model) && !hasApiKey) { error = "Add your DeepSeek API key in Settings > Providers."; return }
+        ModelIds.provider(model)?.let { p ->
+            if (providers.none { it.id == p }) { error = "The provider for ${ModelIds.short(model)} isn't set up. Add it in Settings > Providers."; return }
+        }
+        if (pendingImages.isNotEmpty() && !canSee(model)) {
+            error = "DeepSeek V4 Pro can't see images. Switch to Flash (or another model that can) to send them."
             return
         }
+        currentModel = model
         val images = pendingImages.toList()
         val root = workspaceDir
         // Say where the files are, so the agent can also work with them (edit, put in a page, record...).
@@ -600,7 +613,79 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshLinuxSize() { viewModelScope.launch { linuxSize = withContext(Dispatchers.IO) { linux.sizeBytes() } } }
 
-    fun setModel(id: String) { if (!running) saveSettings(settings.copy(model = id), null) }
+    // ---------- providers and model choice ----------
+
+    /** DeepSeek V4 Pro can't see images; other providers' models are assumed to (the user picks them). */
+    private fun canSee(model: String) = model != DeepSeekPricing.PRO
+
+    private val clients = HashMap<String, dev.opencrow.agent.LlmClient>()
+
+    private fun providerClient(id: String): dev.opencrow.agent.LlmClient? {
+        val p = providers.firstOrNull { it.id == id } ?: return null
+        return clients.getOrPut("${p.id}|${p.baseUrl}") {
+            DeepSeekClient(
+                apiKey = { providerStore.key(p.id).orEmpty() },
+                baseUrl = p.baseUrl,
+                dialect = dev.opencrow.agent.Dialect.OPENAI,
+                headers = if (p.id == "openrouter") mapOf("HTTP-Referer" to "https://github.com/JAK-cool162/OpenCrow", "X-Title" to "OpenCrow") else emptyMap(),
+            )
+        }
+    }
+
+    /** Every model the user can pick: DeepSeek's two, then each provider's saved models. */
+    val allModels: List<String> get() = listOf(DeepSeekPricing.FLASH, DeepSeekPricing.PRO) +
+        providers.flatMap { p -> p.models.map { ModelIds.of(p.id, it) } }
+
+    fun modelLabel(id: String) = ModelIds.label(id, providers)
+
+    fun hasPrices(model: String) = pricer.hasPrices(model)
+
+    /**
+     * The auto router, when on: the chat stays on the fast model unless a message looks like it
+     * needs the smart one, and once a chat has moved up it stays there (switching models throws
+     * the prompt cache away, so going back and forth would cost more than it saves).
+     */
+    private fun pickModel(text: String, hasImages: Boolean): String {
+        val s = settings
+        if (!s.router) return s.model
+        val marker = chatDir?.let { File(it, "router-smart") }
+        if (marker?.exists() == true) return s.routerSmart
+        val t = text.lowercase()
+        val hard = text.length > 600 || ROUTER_HARD.any { it in t } || (hasImages && !canSee(s.routerFast))
+        return if (hard) { runCatching { marker?.writeText("1") }; s.routerSmart } else s.routerFast
+    }
+
+    fun saveProvider(entry: ProviderEntry, key: String?) {
+        val i = providers.indexOfFirst { it.id == entry.id }
+        if (i >= 0) providers[i] = entry else providers += entry
+        providerStore.save(providers.toList())
+        if (!key.isNullOrBlank()) providerStore.setKey(entry.id, key.trim())
+        clients.clear()
+    }
+
+    fun removeProvider(id: String) {
+        providers.removeAll { it.id == id }
+        providerStore.save(providers.toList())
+        providerStore.setKey(id, null)
+        clients.clear()
+        if (ModelIds.provider(settings.model) == id) saveSettings(settings.copy(model = DeepSeekPricing.FLASH), null)
+    }
+
+    fun providerHasKey(id: String) = providerStore.key(id) != null
+
+    /** Loads the provider's model list; returns an error message or null. */
+    suspend fun loadProviderModels(id: String): String? = withContext(Dispatchers.IO) {
+        val p = providers.firstOrNull { it.id == id } ?: return@withContext "Save the provider first."
+        runCatching { fetchModels(p.baseUrl, providerStore.key(id).orEmpty()) }.fold(
+            onSuccess = { list ->
+                withContext(Dispatchers.Main) { saveProvider(p.copy(models = list.take(300)), null) }
+                if (list.isEmpty()) "The provider returned no models; add model names by hand." else null
+            },
+            onFailure = { "Couldn't load models: ${it.message}" },
+        )
+    }
+
+    fun setModel(id: String) { if (!running) { saveSettings(settings.copy(model = id), null); currentModel = id } }
 
     // ---------- settings ----------
 
@@ -618,7 +703,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun rebuildLedger() {
-        ledger = CostLedger()
+        ledger = CostLedger(pricer)
         usageLog.load().forEach { e -> ledger.record(e.sessionId, e.usage, e.model, e.at, e.requestId) }
         refreshCost()
     }
@@ -757,3 +842,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val versionName: String get() = Updater.currentVersionName(ctx)
 }
+
+/** Words that suggest a message needs the stronger model. */
+private val ROUTER_HARD = listOf(
+    "refactor", "architecture", "architect", "debug", "why does", "why is", "root cause", "design", "optimi",
+    "algorithm", "prove", "security", "review", "migrate", "complex", "performance", "race condition", "deadlock",
+)

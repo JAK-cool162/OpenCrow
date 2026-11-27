@@ -833,8 +833,8 @@ private fun Composer(vm: MainViewModel) {
                     .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(if (vm.settings.model == DeepSeekPricing.PRO) "V4 Pro" else "Flash", fontSize = 13.sp, color = Ds.labelPrimary, fontWeight = FontWeight.Medium)
-                Text(
+                Text(if (vm.settings.router) "Auto" else ModelIds.short(vm.settings.model), fontSize = 13.sp, color = Ds.labelPrimary, fontWeight = FontWeight.Medium)
+                if (!vm.settings.router && ModelIds.isDeepSeek(vm.settings.model)) Text(
                     "  " + when (vm.settings.thinking) { "off" -> "No thinking"; "low" -> "Think low"; else -> "Think high" },
                     fontSize = 13.sp, color = Ds.labelTertiary,
                 )
@@ -962,10 +962,29 @@ private fun ModelSheet(vm: MainViewModel, onDismiss: () -> Unit) {
                 ChoiceCard("Flash", "Cheapest. Good for most work.", vm.settings.model == DeepSeekPricing.FLASH, Modifier.weight(1f)) { vm.setModel(DeepSeekPricing.FLASH) }
                 ChoiceCard("V4 Pro", "Smarter, about 4× the price.", vm.settings.model == DeepSeekPricing.PRO, Modifier.weight(1f)) { vm.setModel(DeepSeekPricing.PRO) }
             }
+            val others = vm.allModels.filter { !ModelIds.isDeepSeek(it) }
+            if (others.isNotEmpty()) {
+                Text("Other providers", fontSize = 13.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+                Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                    others.forEach { id ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).quietClick { vm.setModel(id) }.padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(vm.modelLabel(id), Modifier.weight(1f), fontSize = 14.sp, color = Ds.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (vm.settings.model == id) Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = Ds.accent)
+                        }
+                    }
+                }
+            }
+            if (vm.settings.router) Text(
+                "Auto router is on: it chooses between your fast and smart models per message (Settings > Models).",
+                fontSize = 12.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp),
+            )
             Spacer(Modifier.height(6.dp))
-            Text("Thinking", fontSize = 13.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp))
+            if (ModelIds.isDeepSeek(vm.settings.model)) Text("Thinking", fontSize = 13.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp))
             val levels = listOf("high" to "High", "low" to "Low", "off" to "Off")
-            Segmented(levels.map { it.second }, levels.indexOfFirst { it.first == vm.settings.thinking }.coerceAtLeast(0)) { vm.setThinking(levels[it].first) }
+            if (ModelIds.isDeepSeek(vm.settings.model)) Segmented(levels.map { it.second }, levels.indexOfFirst { it.first == vm.settings.thinking }.coerceAtLeast(0)) { vm.setThinking(levels[it].first) }
             Text(
                 when (vm.settings.thinking) {
                     "off" -> "No thinking: cheapest and fastest, weaker on hard tasks."

@@ -69,6 +69,10 @@ class DeepSeekClient(
     private val readTimeoutMs: Int = 300_000,
     /** Thinking level for each request: "off", "low", "high", "max"; null = DeepSeek default. */
     private val effort: () -> String? = { null },
+    /** DEEPSEEK for DeepSeek's API; OPENAI for any other OpenAI-compatible provider. */
+    private val dialect: Dialect = Dialect.DEEPSEEK,
+    /** Extra request headers (some providers want them, e.g. OpenRouter's app name). */
+    private val headers: Map<String, String> = emptyMap(),
 ) : LlmClient {
 
     override fun complete(
@@ -79,7 +83,7 @@ class DeepSeekClient(
         cancel: CancelToken,
         onDelta: (LlmDelta) -> Unit,
     ): LlmResponse {
-        val body = RequestBody.build(model, messages, tools, effort = effort()).toByteArray(Charsets.UTF_8)
+        val body = RequestBody.build(model, messages, tools, effort = effort(), dialect = dialect).toByteArray(Charsets.UTF_8)
         val conn = (URL("${baseUrl.trimEnd('/')}/chat/completions").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -90,7 +94,8 @@ class DeepSeekClient(
             setRequestProperty("Authorization", "Bearer ${apiKey()}")
             setRequestProperty("User-Agent", userAgent)
             // Stable per-session id, the same idea as DeepSeek Harness's session header.
-            setRequestProperty("x-deepseek-harness-session-id", sessionId)
+            if (dialect == Dialect.DEEPSEEK) setRequestProperty("x-deepseek-harness-session-id", sessionId)
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
             // No fixed-length streaming mode: with it, the JDK hides the error body of a 401.
         }
         cancel.onCancel = { runCatching { conn.disconnect() } }
@@ -148,7 +153,10 @@ class SseAccumulator {
             rawUsage = u.toString()
             fun n(key: String) = u[key]?.jsonPrimitive?.longOrNull ?: 0L
             val prompt = n("prompt_tokens")
-            val hit = n("prompt_cache_hit_tokens")
+            // DeepSeek reports prompt_cache_hit_tokens; OpenAI-style APIs report prompt_tokens_details.cached_tokens.
+            val details = u["prompt_tokens_details"] as? JsonObject
+            val hit = u["prompt_cache_hit_tokens"]?.jsonPrimitive?.longOrNull
+                ?: details?.get("cached_tokens")?.jsonPrimitive?.longOrNull ?: 0L
             val miss = u["prompt_cache_miss_tokens"]?.jsonPrimitive?.longOrNull ?: (prompt - hit).coerceAtLeast(0)
             usage = Usage(hit, miss, n("completion_tokens"))
         }
@@ -158,7 +166,7 @@ class SseAccumulator {
         delta["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }?.let {
             text.append(it); onDelta(LlmDelta.Text(it))
         }
-        delta["reasoning_content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }?.let {
+        (delta["reasoning_content"] ?: delta["reasoning"])?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }?.takeIf { it.isNotEmpty() }?.let {
             reasoning.append(it); onDelta(LlmDelta.Reasoning(it))
         }
         (delta["tool_calls"] as? JsonArray)?.forEach { el ->
@@ -257,5 +265,20 @@ object ChatTitles {
     fun fallback(userText: String): String {
         val words = userText.trim().replace(Regex("\\s+"), " ")
         return if (words.length <= 40) words else words.take(40).substringBeforeLast(' ').ifEmpty { words.take(40) } + "…"
+    }
+}
+
+/**
+ * Sends each request to the provider named in the model id. Model ids look like
+ * "provider|model" (e.g. "openrouter|anthropic/claude-sonnet-4"); a plain id ("deepseek-flash")
+ * goes to [default]. The full id is kept in the chat and the cost ledger, so prices and the
+ * cache stay per provider.
+ */
+class RoutingLlmClient(private val default: LlmClient, private val providers: (String) -> LlmClient?) : LlmClient {
+    override fun complete(sessionId: String, model: String, messages: List<ChatMessage>, tools: JsonArray, cancel: CancelToken, onDelta: (LlmDelta) -> Unit): LlmResponse {
+        val sep = model.indexOf('|')
+        if (sep < 0) return default.complete(sessionId, model, messages, tools, cancel, onDelta)
+        val client = providers(model.substring(0, sep)) ?: throw LlmException("provider '${model.substring(0, sep)}' isn't set up; add it in Settings > Providers", 400)
+        return client.complete(sessionId, model.substring(sep + 1), messages, tools, cancel, onDelta)
     }
 }

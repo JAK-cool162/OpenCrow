@@ -33,7 +33,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { OpenCrowTheme { App() } }
+        setContent {
+            val vm: MainViewModel = viewModel()
+            OpenCrowTheme(vm.settings) { App(vm) }
+        }
     }
 }
 
@@ -77,6 +80,12 @@ private val DsLight = DsColors(
     accent = Color(0xFF4176E6), success = Color(0xFF22C55E), error = Color(0xFFEC1313), hover = Color(0x0F263148),
 )
 
+/** AMOLED: pure black background and near-black layers, so unlit pixels stay off. */
+private val DsAmoled = DsDark.copy(
+    bgBase = Color(0xFF000000), layer1 = Color(0xFF0B0B0C), layer2 = Color(0xFF141415), layer3 = Color(0xFF1C1C1E),
+    bubble = Color(0xFF161618), input = Color(0xFF0E0E10), selector = Color(0xFF1C1C1E),
+)
+
 val LocalDs = staticCompositionLocalOf { DsDark }
 
 /** Shortcut: `Ds.labelTertiary` etc. inside composables. */
@@ -108,10 +117,16 @@ private fun scheme(d: DsColors, dark: Boolean) = (if (dark) darkColorScheme() el
 )
 
 @Composable
-private fun OpenCrowTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val ds = if (dark) DsDark else DsLight
-    CompositionLocalProvider(LocalDs provides ds) {
+private fun OpenCrowTheme(settings: AppSettings, content: @Composable () -> Unit) {
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (settings.theme) { "light" -> false; "dark", "amoled" -> true; else -> systemDark }
+    val accent = Color(ACCENTS[settings.accent] ?: ACCENTS.getValue("blue"))
+    val ds = (if (settings.theme == "amoled") DsAmoled else if (dark) DsDark else DsLight).copy(accent = accent)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    CompositionLocalProvider(
+        LocalDs provides ds,
+        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, density.fontScale * settings.textScale),
+    ) {
         MaterialTheme(colorScheme = scheme(ds, dark)) {
         // Root surface: sets the default text color (LocalContentColor) to DSH's primary label,
         // so text drawn outside a Surface isn't Android's default black.
@@ -124,7 +139,7 @@ private fun OpenCrowTheme(content: @Composable () -> Unit) {
 val MaterialTheme.success: Color @Composable get() = Ds.success
 
 @Composable
-private fun App(vm: MainViewModel = viewModel()) {
+private fun App(vm: MainViewModel) {
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -137,7 +152,7 @@ private fun App(vm: MainViewModel = viewModel()) {
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
-    if (!vm.hasApiKey || !vm.setupDone) {
+    if (!vm.setupDone) {
         SetupScreen(vm)
         return
     }

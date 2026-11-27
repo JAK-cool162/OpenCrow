@@ -123,6 +123,9 @@ fun SetupScreen(vm: MainViewModel) {
                     Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.width(12.dp))
+                if (!vm.hasApiKey) androidx.compose.material3.TextButton(onClick = { vm.finishSetup(); vm.settingsTab = 1; vm.screen = Screen.Settings }) {
+                    Text("Use another provider")
+                }
                 Button(onClick = { vm.finishSetup() }, enabled = vm.hasApiKey) { Text("Start") }
             }
         }

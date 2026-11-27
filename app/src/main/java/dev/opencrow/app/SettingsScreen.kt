@@ -2,6 +2,10 @@ package dev.opencrow.app
 
 import android.app.Activity
 import androidx.compose.foundation.border
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
@@ -58,12 +62,6 @@ import dev.opencrow.cost.DeepSeekPricing
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(vm: MainViewModel) {
-    val activity = LocalContext.current as Activity
-    val s = vm.settings
-    var key by remember { mutableStateOf("") }
-    var limit by remember { mutableStateOf(s.limitUsd.toBigDecimal().stripTrailingZeros().toPlainString()) }
-    var savedNote by remember { mutableStateOf<String?>(null) }
-
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -74,124 +72,337 @@ fun SettingsScreen(vm: MainViewModel) {
             )
         },
     ) { pad ->
-        Column(
-            Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Section("Updates") {
-                Text("Version ${vm.versionName}", style = MaterialTheme.typography.bodyMedium)
-                when (val u = vm.update) {
-                    UpdateState.Idle -> OutlinedButton(onClick = { vm.checkForUpdate() }) { Text("Check for updates") }
-                    UpdateState.Checking -> Text("Checking…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    UpdateState.UpToDate -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("You're up to date.", Modifier.weight(1f), color = MaterialTheme.success)
-                        OutlinedButton(onClick = { vm.checkForUpdate() }) { Text("Check again") }
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            Box(Modifier.padding(horizontal = 16.dp)) {
+                Segmented(listOf("Models", "Providers", "Theme", "Misc"), vm.settingsTab) { vm.settingsTab = it }
+            }
+            androidx.compose.animation.Crossfade(vm.settingsTab, label = "settingsTab") { tab ->
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    when (tab) {
+                        0 -> ModelsTab(vm)
+                        1 -> ProvidersTab(vm)
+                        2 -> ThemeTab(vm)
+                        else -> MiscTab(vm)
                     }
-                    is UpdateState.Available -> {
-                        Text("${u.release.name} is available.", fontWeight = FontWeight.SemiBold)
-                        WhatsNew(u.changes)
-                        Text("Your API key, projects and chats are kept.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Button(onClick = { if (!vm.installUpdate()) Permissions.request(activity, Perm.Install) }) { Text("Download and install") }
-                        if (vm.perms[Perm.Install] != true) Text(
-                            "Android will ask you once to allow OpenCrow to install updates.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    is UpdateState.Downloading -> {
-                        Text("Downloading… %.0f%%".format(u.progress * 100))
-                        LinearProgressIndicator(progress = { u.progress }, Modifier.fillMaxWidth().clip(CircleShape))
-                    }
-                    UpdateState.Installing -> Text("Confirm the install in the Android dialog.")
-                    is UpdateState.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(u.message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        OutlinedButton(onClick = { vm.checkForUpdate() }) { Text("Retry") }
-                    }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
+        }
+    }
+}
 
-            Section("Model") {
-                ModelOption(vm, DeepSeekPricing.FLASH, "DeepSeek Flash", "Cheapest. Good for most coding work.")
-                ModelOption(vm, DeepSeekPricing.PRO, "DeepSeek V4 Pro", "Smarter on hard problems, about 4× the price.")
-                Text("Switching model starts the next message with a cold cache.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+// ---------------- Models ----------------
+
+@Composable
+private fun ModelsTab(vm: MainViewModel) {
+    val s = vm.settings
+    Section("Model") {
+        vm.allModels.forEach { id -> ModelOption(vm, id, vm.modelLabel(id), modelDescription(vm, id)) }
+        if (vm.providers.isEmpty()) Text(
+            "Add other providers (OpenAI, OpenRouter, Gemini, Claude...) in the Providers tab.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text("Switching model starts the next message with a cold cache.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (ModelIds.isDeepSeek(s.model)) Section("Thinking (DeepSeek)") {
+        Segmented(listOf("High", "Low", "Off"), listOf("high", "low", "off").indexOf(s.thinking).coerceAtLeast(0)) {
+            vm.setThinking(listOf("high", "low", "off")[it])
+        }
+        Text("Thinking is billed as output. Low or Off makes simple tasks cheaper.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Section("Auto router") {
+        ToggleRow(
+            "Pick the model per message",
+            "Uses the fast model, and moves a chat to the smart one when a message looks hard (long, debugging, design, review...). " +
+                "A chat never moves back, because switching models throws away the cache.",
+            s.router,
+        ) { vm.saveSettings(s.copy(router = it), null) }
+        if (s.router) {
+            ModelPicker(vm, "Fast model", s.routerFast) { vm.saveSettings(s.copy(routerFast = it), null) }
+            ModelPicker(vm, "Smart model", s.routerSmart) { vm.saveSettings(s.copy(routerSmart = it), null) }
+        }
+    }
+}
+
+private fun modelDescription(vm: MainViewModel, id: String): String = when (id) {
+    DeepSeekPricing.FLASH -> "Cheapest. Good for most coding work. Sees images."
+    DeepSeekPricing.PRO -> "Smarter on hard problems, about 4x the price."
+    else -> if (vm.hasPrices(id)) "Prices set" else "No prices set: spending isn't counted for this model"
+}
+
+@Composable
+private fun ModelPicker(vm: MainViewModel, label: String, value: String, onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Column {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box {
+            OutlinedButton(onClick = { open = true }) { Text(vm.modelLabel(value), maxLines = 1) }
+            androidx.compose.material3.DropdownMenu(open, { open = false }) {
+                vm.allModels.forEach { id ->
+                    androidx.compose.material3.DropdownMenuItem(text = { Text(vm.modelLabel(id)) }, onClick = { onPick(id); open = false })
+                }
             }
+        }
+    }
+}
 
-            Section("Spending") {
-                CostCard(vm)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        limit, { limit = it.filter { c -> c.isDigit() || c == '.' } }, Modifier.weight(1f), singleLine = true,
-                        label = { Text("Stop at (USD)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        shape = RoundedCornerShape(14.dp),
-                    )
-                    Spacer(Modifier.padding(6.dp))
-                    FilledTonalButton(onClick = {
-                        vm.saveSettings(s.copy(limitUsd = (limit.toDoubleOrNull() ?: 1.0).coerceAtLeast(0.01)), null)
-                        savedNote = "Limit saved."
-                    }) { Text("Save") }
+// ---------------- Providers ----------------
+
+@Composable
+private fun ProvidersTab(vm: MainViewModel) {
+    var key by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf<String?>(null) }
+    Section("DeepSeek") {
+        Text(if (vm.hasApiKey) "Key saved (encrypted)." else "No key yet.", fontWeight = FontWeight.Medium)
+        OutlinedTextField(
+            key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text(if (vm.hasApiKey) "Replace key" else "API key") }, placeholder = { Text("sk-…") },
+            visualTransformation = PasswordVisualTransformation(), shape = RoundedCornerShape(14.dp),
+        )
+        FilledTonalButton(onClick = { if (vm.saveApiKey(key.trim())) { key = ""; note = "DeepSeek key saved." } }, enabled = key.isNotBlank()) { Text("Save key") }
+        Text("Built-in prices and cache handling. Recommended for the lowest cost.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        note?.let { Text(it, color = MaterialTheme.success, style = MaterialTheme.typography.bodySmall) }
+    }
+    vm.providers.forEach { p -> ProviderCard(vm, p) }
+    AddProvider(vm)
+}
+
+@Composable
+private fun ProviderCard(vm: MainViewModel, p: ProviderEntry) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var key by remember(p.id) { mutableStateOf("") }
+    var url by remember(p.id) { mutableStateOf(p.baseUrl) }
+    var manual by remember(p.id) { mutableStateOf("") }
+    var status by remember(p.id) { mutableStateOf<String?>(null) }
+    var priceFor by remember(p.id) { mutableStateOf<String?>(null) }
+    Section(p.name) {
+        Text(if (vm.providerHasKey(p.id)) "Key saved (encrypted)" else "No key saved", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("API key") },
+            visualTransformation = PasswordVisualTransformation(), shape = RoundedCornerShape(14.dp))
+        OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Base URL") }, shape = RoundedCornerShape(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { vm.saveProvider(p.copy(baseUrl = url.trim()), key); key = ""; status = "Saved." }) { Text("Save") }
+            OutlinedButton(onClick = { status = "Loading models…"; scope.launch { status = vm.loadProviderModels(p.id) ?: "Models loaded." } }) { Text("Load models") }
+        }
+        status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Text("Models (${p.models.size}). Tap one to use it; long-press to set its prices.", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        p.models.take(60).forEach { m ->
+            val id = ModelIds.of(p.id, m)
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                    .combinedClickableCompat(onClick = { vm.setModel(id) }, onLongClick = { priceFor = m })
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(vm.settings.model == id, { vm.setModel(id) })
+                Column(Modifier.weight(1f)) {
+                    Text(m, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                    Text(p.prices[m]?.let { "$%.3f in · $%.3f cached · $%.3f out /1M".format(it.inputCacheMissPerMillion, it.inputCacheHitPerMillion, it.outputPerMillion) } ?: "no prices",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Row {
-                    OutlinedButton(onClick = { vm.screen = Screen.Usage }) { Text("Request log") }
-                    Spacer(Modifier.padding(4.dp))
-                    OutlinedButton(onClick = { vm.resetSpending() }) { Text("Reset counter") }
+            }
+        }
+        if (p.models.size > 60) Text("…and ${p.models.size - 60} more. Add the one you want by name:", style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(manual, { manual = it }, Modifier.weight(1f), singleLine = true, label = { Text("Add model by name") }, shape = RoundedCornerShape(14.dp))
+            Spacer(Modifier.padding(4.dp))
+            FilledTonalButton(onClick = { vm.saveProvider(p.copy(models = (listOf(manual.trim()) + p.models).distinct()), null); manual = "" }, enabled = manual.isNotBlank()) { Text("Add") }
+        }
+        androidx.compose.material3.TextButton(onClick = { vm.removeProvider(p.id) }) { Text("Remove ${p.name}", color = MaterialTheme.colorScheme.error) }
+    }
+    priceFor?.let { m -> PriceDialog(vm, p, m) { priceFor = null } }
+}
+
+@Composable
+private fun PriceDialog(vm: MainViewModel, p: ProviderEntry, model: String, onDone: () -> Unit) {
+    val cur = p.prices[model]
+    var miss by remember { mutableStateOf(cur?.inputCacheMissPerMillion?.toString() ?: "") }
+    var hit by remember { mutableStateOf(cur?.inputCacheHitPerMillion?.toString() ?: "") }
+    var out by remember { mutableStateOf(cur?.outputPerMillion?.toString() ?: "") }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("Prices for $model") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("USD per 1M tokens, from the provider's price page. Needed for the spending limit.", style = MaterialTheme.typography.bodySmall)
+                listOf(Triple("Input", miss) { v: String -> miss = v }, Triple("Cached input", hit) { v: String -> hit = v }, Triple("Output", out) { v: String -> out = v })
+                    .forEach { (label, value, set) ->
+                        OutlinedTextField(value, { set(it.filter { c -> c.isDigit() || c == '.' }) }, singleLine = true, label = { Text(label) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                    }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val t = dev.opencrow.cost.PriceTable(hit.toDoubleOrNull() ?: (miss.toDoubleOrNull() ?: 0.0), miss.toDoubleOrNull() ?: 0.0, out.toDoubleOrNull() ?: 0.0)
+                vm.saveProvider(p.copy(prices = p.prices + (model to t)), null); onDone()
+            }) { Text("Save") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDone) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun AddProvider(vm: MainViewModel) {
+    var custom by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    Section("Add a provider") {
+        Text("Any OpenAI-compatible API works.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        PROVIDER_PRESETS.filter { pr -> vm.providers.none { it.id == pr.id } }.forEach { pr ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { vm.saveProvider(ProviderEntry(pr.id, pr.name, pr.baseUrl), null) }
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(pr.name, fontWeight = FontWeight.Medium)
+                    if (pr.note.isNotEmpty()) Text(pr.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(
-                    "Prices are built in from DeepSeek's price list, including half-price off-peak hours.",
+                Text("Add", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+            }
+        }
+        if (!custom) OutlinedButton(onClick = { custom = true }) { Text("Custom provider") } else {
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Name") }, shape = RoundedCornerShape(14.dp))
+            OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Base URL (ends in /v1)") }, shape = RoundedCornerShape(14.dp))
+            FilledTonalButton(onClick = {
+                val id = "custom" + (vm.providers.count { it.id.startsWith("custom") } + 1)
+                vm.saveProvider(ProviderEntry(id, name.trim(), url.trim()), null); custom = false; name = ""; url = ""
+            }, enabled = name.isNotBlank() && url.startsWith("http")) { Text("Add") }
+        }
+    }
+}
+
+/** Click and long-click without the experimental API annotation at every call site. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun Modifier.combinedClickableCompat(onClick: () -> Unit, onLongClick: () -> Unit): Modifier =
+    this.then(Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick))
+
+// ---------------- Theme ----------------
+
+@Composable
+private fun ThemeTab(vm: MainViewModel) {
+    val s = vm.settings
+    Section("Appearance") {
+        val modes = listOf("system" to "System", "light" to "Light", "dark" to "Dark", "amoled" to "AMOLED")
+        Segmented(modes.map { it.second }, modes.indexOfFirst { it.first == s.theme }.coerceAtLeast(0)) {
+            vm.saveSettings(s.copy(theme = modes[it].first), null)
+        }
+        Text("AMOLED uses pure black, which saves battery on OLED screens.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Section("Accent colour") {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ACCENTS.forEach { (name, argb) ->
+                val selected = s.accent == name
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Color(argb))
+                        .border(if (selected) 3.dp else 0.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
+                        .clickable { vm.saveSettings(s.copy(accent = name), null) },
+                )
+            }
+        }
+    }
+    Section("Text size") {
+        val sizes = listOf(0.9f to "Small", 1f to "Default", 1.15f to "Large", 1.3f to "Larger")
+        Segmented(sizes.map { it.second }, sizes.indexOfFirst { kotlin.math.abs(it.first - s.textScale) < 0.01f }.coerceAtLeast(1)) {
+            vm.saveSettings(s.copy(textScale = sizes[it].first), null)
+        }
+    }
+}
+
+// ---------------- Misc ----------------
+
+@Composable
+private fun MiscTab(vm: MainViewModel) {
+    val activity = LocalContext.current as Activity
+    val s = vm.settings
+    var limit by remember { mutableStateOf(s.limitUsd.toBigDecimal().stripTrailingZeros().toPlainString()) }
+    var savedNote by remember { mutableStateOf<String?>(null) }
+    Section("Updates") {
+        Text("Version ${vm.versionName}", style = MaterialTheme.typography.bodyMedium)
+        when (val u = vm.update) {
+            UpdateState.Idle -> OutlinedButton(onClick = { vm.checkForUpdate() }) { Text("Check for updates") }
+            UpdateState.Checking -> Text("Checking…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            UpdateState.UpToDate -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("You're up to date.", Modifier.weight(1f), color = MaterialTheme.success)
+                OutlinedButton(onClick = { vm.checkForUpdate() }) { Text("Check again") }
+            }
+            is UpdateState.Available -> {
+                Text("${u.release.name} is available.", fontWeight = FontWeight.SemiBold)
+                WhatsNew(u.changes)
+                Text("Your keys, projects and chats are kept.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(onClick = { if (!vm.installUpdate()) Permissions.request(activity, Perm.Install) }) { Text("Download and install") }
+                if (vm.perms[Perm.Install] != true) Text(
+                    "Android will ask you once to allow OpenCrow to install updates.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-
-            Section("Storage and USB drives") {
-                val granted = vm.perms[Perm.Storage] == true
-                ToggleRow(
-                    "Let the agent use phone storage",
-                    if (granted) "Reads /storage/emulated/0 and USB drives at /storage/<ID>. Writes outside a project always ask."
-                    else "Needs the \"All files access\" permission first.",
-                    s.storageAccess && granted,
-                    enabled = granted,
-                ) { vm.saveSettings(s.copy(storageAccess = it), null) }
-                if (!granted) FilledTonalButton(onClick = { Permissions.request(activity, Perm.Storage) }) { Text("Allow all files access") }
+            is UpdateState.Downloading -> {
+                Text("Downloading… %.0f%%".format(u.progress * 100))
+                LinearProgressIndicator(progress = { u.progress }, Modifier.fillMaxWidth().clip(CircleShape))
             }
-
-            Section("Linux environment") { LinuxSection(vm) }
-
-            Section("GitHub") { GitHubSection(vm) }
-
-            Section("Plugins") { PluginsSection(vm) }
-
-            Section("Approvals") {
-                ToggleRow(
-                    "Full access",
-                    if (s.fullAccess) "The agent never asks: shell commands, files anywhere it can reach, GitHub changes and plugins all run straight away."
-                    else "Let the agent do everything without asking. Like DeepSeek Harness's full-access mode.",
-                    s.fullAccess,
-                ) { vm.saveSettings(s.copy(fullAccess = it), null) }
-                ToggleRow("File writes and edits", "Run inside the project without asking.", s.autoApproveWrites) {
-                    vm.saveSettings(s.copy(autoApproveWrites = it), null)
-                }
-                ToggleRow("Shell commands", "Run without asking.", s.autoApproveShell) {
-                    vm.saveSettings(s.copy(autoApproveShell = it), null)
-                }
+            UpdateState.Installing -> Text("Confirm the install in the Android dialog.")
+            is UpdateState.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(u.message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { vm.checkForUpdate() }) { Text("Retry") }
             }
-
-            Section("Permissions") {
-                Perm.entries.forEach { p ->
-                    SetupCard({ PermIcon(p) }, p.title, null, p.why, vm.perms[p] == true) { Permissions.request(activity, p) }
-                }
-            }
-
-            Section("DeepSeek API key") {
-                OutlinedTextField(
-                    key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text("Replace key") }, placeholder = { Text("sk-…") },
-                    visualTransformation = PasswordVisualTransformation(), shape = RoundedCornerShape(14.dp),
-                )
-                FilledTonalButton(onClick = { if (vm.saveApiKey(key.trim())) { key = ""; savedNote = "Key replaced." } }, enabled = key.isNotBlank()) {
-                    Text("Save key")
-                }
-                Text("The current key is stored encrypted and kept across updates.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            savedNote?.let { Text(it, color = MaterialTheme.success) }
-            Spacer(Modifier.height(24.dp))
+        }
+    }
+    Section("Spending") {
+        CostCard(vm)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                limit, { limit = it.filter { c -> c.isDigit() || c == '.' } }, Modifier.weight(1f), singleLine = true,
+                label = { Text("Stop at (USD)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                shape = RoundedCornerShape(14.dp),
+            )
+            Spacer(Modifier.padding(6.dp))
+            FilledTonalButton(onClick = {
+                vm.saveSettings(s.copy(limitUsd = (limit.toDoubleOrNull() ?: 1.0).coerceAtLeast(0.01)), null)
+                savedNote = "Limit saved."
+            }) { Text("Save") }
+        }
+        Row {
+            OutlinedButton(onClick = { vm.screen = Screen.Usage }) { Text("Request log") }
+            Spacer(Modifier.padding(4.dp))
+            OutlinedButton(onClick = { vm.resetSpending() }) { Text("Reset counter") }
+        }
+        Text(
+            "DeepSeek prices are built in (with half-price off-peak hours). Other providers use the prices you set per model.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        savedNote?.let { Text(it, color = MaterialTheme.success) }
+    }
+    Section("Approvals") {
+        ToggleRow(
+            "Full access",
+            if (s.fullAccess) "The agent never asks: shell commands, files anywhere it can reach, GitHub changes and plugins all run straight away."
+            else "Let the agent do everything without asking. Like DeepSeek Harness's full-access mode.",
+            s.fullAccess,
+        ) { vm.saveSettings(s.copy(fullAccess = it), null) }
+        ToggleRow("File writes and edits", "Run inside the project without asking.", s.autoApproveWrites) { vm.saveSettings(s.copy(autoApproveWrites = it), null) }
+        ToggleRow("Shell commands", "Run without asking.", s.autoApproveShell) { vm.saveSettings(s.copy(autoApproveShell = it), null) }
+    }
+    Section("Linux environment") { LinuxSection(vm) }
+    Section("Storage and USB drives") {
+        val granted = vm.perms[Perm.Storage] == true
+        ToggleRow(
+            "Let the agent use phone storage",
+            if (granted) "Reads /storage/emulated/0 and USB drives at /storage/<ID>. Writes outside a project always ask."
+            else "Needs the \"All files access\" permission first.",
+            s.storageAccess && granted,
+            enabled = granted,
+        ) { vm.saveSettings(s.copy(storageAccess = it), null) }
+        if (!granted) FilledTonalButton(onClick = { Permissions.request(activity, Perm.Storage) }) { Text("Allow all files access") }
+    }
+    Section("GitHub") { GitHubSection(vm) }
+    Section("Plugins") { PluginsSection(vm) }
+    Section("Permissions") {
+        Perm.entries.forEach { p ->
+            SetupCard({ PermIcon(p) }, p.title, null, p.why, vm.perms[p] == true) { Permissions.request(activity, p) }
         }
     }
 }
@@ -212,11 +423,11 @@ private fun ModelOption(vm: MainViewModel, id: String, title: String, desc: Stri
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
             .border(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
-            .clickable { vm.saveSettings(vm.settings.copy(model = id), null) }
+            .clickable { vm.setModel(id) }
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected, { vm.saveSettings(vm.settings.copy(model = id), null) })
+        RadioButton(selected, { vm.setModel(id) })
         Column(Modifier.padding(start = 6.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

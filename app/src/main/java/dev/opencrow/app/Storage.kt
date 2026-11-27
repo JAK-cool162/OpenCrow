@@ -71,6 +71,16 @@ data class AppSettings(
     val thinking: String = "high",
     /** Never ask before any action (DSH's danger-full-access). */
     val fullAccess: Boolean = false,
+    /** "system", "light", "dark" or "amoled" (pure black). */
+    val theme: String = "system",
+    /** Accent colour name, see [ACCENTS]. */
+    val accent: String = "blue",
+    /** Text size multiplier. */
+    val textScale: Float = 1f,
+    /** Auto router: pick [routerFast] or [routerSmart] per message. */
+    val router: Boolean = false,
+    val routerFast: String = DeepSeekPricing.FLASH,
+    val routerSmart: String = DeepSeekPricing.PRO,
 ) {
     companion object {
         const val BASE_URL = "https://api.deepseek.com"
@@ -94,6 +104,12 @@ class SettingsStore(context: Context) {
         storageAccess = p.getBoolean("storageAccess", false),
         thinking = p.getString("thinking", null) ?: "high",
         fullAccess = p.getBoolean("fullAccess", false),
+        theme = p.getString("theme", null) ?: "system",
+        accent = p.getString("accent", null) ?: "blue",
+        textScale = p.getFloat("textScale", 1f),
+        router = p.getBoolean("router", false),
+        routerFast = p.getString("routerFast", null) ?: DeepSeekPricing.FLASH,
+        routerSmart = p.getString("routerSmart", null) ?: DeepSeekPricing.PRO,
     )
 
     fun save(s: AppSettings) = p.edit()
@@ -103,6 +119,8 @@ class SettingsStore(context: Context) {
         .putBoolean("storageAccess", s.storageAccess)
         .putString("thinking", s.thinking)
         .putBoolean("fullAccess", s.fullAccess)
+        .putString("theme", s.theme).putString("accent", s.accent).putFloat("textScale", s.textScale)
+        .putBoolean("router", s.router).putString("routerFast", s.routerFast).putString("routerSmart", s.routerSmart)
         .apply()
 }
 
@@ -153,3 +171,9 @@ class UsageLog(private val file: File) {
 
     fun clear() { file.delete(); raw.delete() }
 }
+
+/** Accent colours offered in Settings > Theme. */
+val ACCENTS = linkedMapOf(
+    "blue" to 0xFF4176E6, "violet" to 0xFF7C5CFF, "green" to 0xFF22A55E,
+    "orange" to 0xFFF28C52, "pink" to 0xFFE0559A, "teal" to 0xFF14A3A3,
+)
