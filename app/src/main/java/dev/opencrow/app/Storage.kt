@@ -4,10 +4,11 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import dev.opencrow.cost.PriceTable
+import dev.opencrow.cost.DeepSeekPricing
 import dev.opencrow.cost.Usage
 import java.io.File
 import java.security.KeyStore
+import java.time.Instant
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -56,18 +57,14 @@ class KeyVault(context: Context) {
 }
 
 data class AppSettings(
-    val model: String = "deepseek-chat",
-    val baseUrl: String = "https://api.deepseek.com",
-    /** USD per 1M tokens. 0 means "not set": costs then show as tokens only. */
-    val priceHit: Double = 0.0,
-    val priceMiss: Double = 0.0,
-    val priceOut: Double = 0.0,
+    val model: String = DeepSeekPricing.FLASH,
     val limitUsd: Double = 1.0,
     val autoApproveShell: Boolean = false,
     val autoApproveWrites: Boolean = true,
 ) {
-    val pricesSet: Boolean get() = priceMiss > 0 || priceOut > 0
-    val prices: PriceTable get() = PriceTable(priceHit, priceMiss, priceOut)
+    companion object {
+        const val BASE_URL = "https://api.deepseek.com"
+    }
 }
 
 class SettingsStore(context: Context) {
@@ -75,32 +72,32 @@ class SettingsStore(context: Context) {
 
     fun load() = AppSettings(
         model = p.getString("model", null) ?: AppSettings().model,
-        baseUrl = p.getString("baseUrl", null) ?: AppSettings().baseUrl,
-        priceHit = p.getFloat("priceHit", 0f).toDouble(),
-        priceMiss = p.getFloat("priceMiss", 0f).toDouble(),
-        priceOut = p.getFloat("priceOut", 0f).toDouble(),
         limitUsd = p.getFloat("limitUsd", 1f).toDouble(),
         autoApproveShell = p.getBoolean("autoApproveShell", false),
         autoApproveWrites = p.getBoolean("autoApproveWrites", true),
     )
 
     fun save(s: AppSettings) = p.edit()
-        .putString("model", s.model).putString("baseUrl", s.baseUrl)
-        .putFloat("priceHit", s.priceHit.toFloat()).putFloat("priceMiss", s.priceMiss.toFloat())
-        .putFloat("priceOut", s.priceOut.toFloat()).putFloat("limitUsd", s.limitUsd.toFloat())
+        .putString("model", s.model)
+        .putFloat("limitUsd", s.limitUsd.toFloat())
         .putBoolean("autoApproveShell", s.autoApproveShell).putBoolean("autoApproveWrites", s.autoApproveWrites)
         .apply()
 }
 
-/** Every request's token usage, one CSV line each: `sessionId,hit,miss,output`. */
+data class UsageEntry(val sessionId: String, val usage: Usage, val model: String, val at: Instant)
+
+/** Every request's token usage, one CSV line each: `sessionId,hit,miss,output,model,epochSeconds`. */
 class UsageLog(private val file: File) {
-    fun load(): List<Pair<String, Usage>> = if (!file.exists()) emptyList() else file.readLines().mapNotNull { line ->
+    fun load(): List<UsageEntry> = if (!file.exists()) emptyList() else file.readLines().mapNotNull { line ->
         val p = line.split(',')
-        if (p.size != 4) null else runCatching { p[0] to Usage(p[1].toLong(), p[2].toLong(), p[3].toLong()) }.getOrNull()
+        if (p.size != 6) null else runCatching {
+            UsageEntry(p[0], Usage(p[1].toLong(), p[2].toLong(), p[3].toLong()), p[4], Instant.ofEpochSecond(p[5].toLong()))
+        }.getOrNull()
     }
 
-    fun append(sessionId: String, u: Usage) =
-        file.appendText("$sessionId,${u.cacheHitTokens},${u.cacheMissTokens},${u.outputTokens}\n")
+    fun append(e: UsageEntry) = file.appendText(
+        "${e.sessionId},${e.usage.cacheHitTokens},${e.usage.cacheMissTokens},${e.usage.outputTokens},${e.model},${e.at.epochSecond}\n",
+    )
 
     fun clear() { file.delete() }
 }

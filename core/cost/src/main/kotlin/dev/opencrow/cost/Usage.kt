@@ -32,10 +32,7 @@ data class Usage(
     }
 }
 
-/**
- * Prices in USD per one million tokens. Supplied by the user from their
- * provider's current price page: prices change, so none are hardcoded.
- */
+/** Prices in USD per one million tokens. */
 data class PriceTable(
     val inputCacheHitPerMillion: Double,
     val inputCacheMissPerMillion: Double,

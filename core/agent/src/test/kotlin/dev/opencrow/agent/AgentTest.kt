@@ -3,6 +3,7 @@ package dev.opencrow.agent
 import dev.opencrow.cost.BudgetGuard
 import dev.opencrow.cost.CostLedger
 import dev.opencrow.cost.PriceTable
+import dev.opencrow.cost.Pricer
 import dev.opencrow.cost.Usage
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
@@ -37,7 +38,7 @@ class AgentTest {
     private fun callTool(id: String, name: String, args: String) =
         ChatMessage("assistant", "", toolCalls = listOf(ToolCall(id, function = FunctionCall(name, args))))
 
-    private val prices = PriceTable(0.1, 1.0, 2.0)
+    private val prices = Pricer { _, _ -> PriceTable(0.1, 1.0, 2.0) }
 
     private fun agent(dir: File, llm: LlmClient, approve: Boolean = true, ledger: CostLedger = CostLedger(prices), limit: Double = 100.0) = Agent(
         store = ConversationStore(File(dir, "conv")),
@@ -46,7 +47,7 @@ class AgentTest {
         ledger = ledger,
         guard = BudgetGuard(ledger, limit),
         approver = { approve },
-        model = { "deepseek-chat" },
+        model = { "deepseek-flash" },
         systemPrompt = Agent.defaultSystemPrompt("demo"),
     )
 
@@ -128,7 +129,7 @@ class AgentTest {
         val dir = tmp.newFolder()
         val ledger = CostLedger(prices)
         val a = agent(dir, FakeLlm(assistant("x")), ledger = ledger, limit = 0.001)
-        ledger.record(ConversationStore(File(dir, "conv")).sessionId, Usage(0, 10_000, 0))
+        ledger.record(ConversationStore(File(dir, "conv")).sessionId, Usage(0, 10_000, 0), "m")
         val events = runTurn(a, "hi")
         assertTrue(events.any { it is AgentEvent.Failed && it.message.contains("Spending limit") })
     }

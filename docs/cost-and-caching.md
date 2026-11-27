@@ -66,7 +66,11 @@ check that each request contains the previous one unchanged at its start.
 - `BudgetGuard` is checked before every request: `Warn` at 80% of the limit,
   `Stop` at the limit (nothing is sent), and `CacheBroken` when later turns of a
   chat have a cache hit rate below 50%.
-- Prices are entered by the user from DeepSeek's pricing page; none are hardcoded.
+- Prices are built in (`DeepSeekPricing`), copied from
+  https://api-docs.deepseek.com/quick_start/pricing on 2026-11-27, including the
+  half-price off-peak hours. Each request is priced for its own model and time.
+  Unknown models and Chinese public holidays are charged at the higher price, so
+  the counter may overestimate but never underestimates. Update the table if DeepSeek changes prices.
 
 ## Not yet done
 

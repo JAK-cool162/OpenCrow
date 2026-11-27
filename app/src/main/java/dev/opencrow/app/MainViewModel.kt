@@ -13,7 +13,6 @@ import dev.opencrow.agent.Approver
 import dev.opencrow.agent.ChatMessage
 import dev.opencrow.agent.ConversationStore
 import dev.opencrow.agent.DeepSeekClient
-import dev.opencrow.agent.DeepSeekModels
 import dev.opencrow.agent.ToolCall
 import dev.opencrow.agent.Workspace
 import dev.opencrow.cost.BudgetGuard
@@ -30,7 +29,7 @@ enum class Screen { Projects, Chat, Settings, Files }
 
 data class PendingApproval(val call: ToolCall, val answer: CompletableDeferred<Boolean>)
 
-data class CostSummary(val usage: Usage, val costUsd: Double, val uncachedUsd: Double, val pricesSet: Boolean)
+data class CostSummary(val usage: Usage, val costUsd: Double, val uncachedUsd: Double)
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val vault = KeyVault(app)
@@ -50,11 +49,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var running by mutableStateOf(false); private set
     var status by mutableStateOf<String?>(null)
     var pending by mutableStateOf<PendingApproval?>(null); private set
-    var cost by mutableStateOf(CostSummary(Usage.ZERO, 0.0, 0.0, false)); private set
+    var cost by mutableStateOf(CostSummary(Usage.ZERO, 0.0, 0.0)); private set
     var lastHitRate by mutableStateOf<Double?>(null); private set
-    var models by mutableStateOf<List<String>>(emptyList()); private set
 
-    private var ledger = CostLedger(settings.prices)
+    private var ledger = CostLedger()
     private var agent: Agent? = null
     private var store: ConversationStore? = null
 
@@ -92,14 +90,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun buildAgent(name: String, s: ConversationStore) = Agent(
         store = s,
-        llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = settings.baseUrl),
+        llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL),
         workspace = Workspace(File(projectsRoot, name)),
         ledger = ledger,
-        guard = if (settings.pricesSet) BudgetGuard(ledger, settings.limitUsd) else null,
+        guard = BudgetGuard(ledger, settings.limitUsd),
         approver = Approver { call -> approve(call) },
         model = { settings.model },
         systemPrompt = Agent.defaultSystemPrompt(name),
-        onUsage = { usageLog.append(it.sessionId, it.usage) },
+        onUsage = { usageLog.append(UsageEntry(it.sessionId, it.usage, it.model, it.at)) },
     )
 
     private suspend fun approve(call: ToolCall): Boolean {
@@ -168,21 +166,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resetSpending() { usageLog.clear(); rebuildLedger(); project?.let { n -> store?.let { agent = buildAgent(n, it) } } }
 
-    fun loadModels() {
-        val key = vault.get() ?: run { status = "Save an API key first."; return }
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { DeepSeekModels.list(key, settings.baseUrl) } }
-            result.onSuccess { models = it }.onFailure { status = "Could not load models: ${it.message}" }
-        }
-    }
-
     private fun rebuildLedger() {
-        ledger = CostLedger(settings.prices)
-        usageLog.load().forEach { (sid, u) -> ledger.record(sid, u) }
+        ledger = CostLedger()
+        usageLog.load().forEach { e -> ledger.record(e.sessionId, e.usage, e.model, e.at) }
         refreshCost()
     }
 
     private fun refreshCost() {
-        cost = CostSummary(ledger.totalUsage(), ledger.totalCostUsd(), ledger.uncachedCostUsd(), settings.pricesSet)
+        cost = CostSummary(ledger.totalUsage(), ledger.totalCostUsd(), ledger.uncachedCostUsd())
     }
 }

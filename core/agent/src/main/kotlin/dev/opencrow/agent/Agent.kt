@@ -79,9 +79,10 @@ class Agent(
                     else -> emit(AgentEvent.Warning(v))
                 }
             }
+            val requestModel = model()
             val response = try {
                 runInterruptible {
-                    llm.complete(sessionId, model(), store.messages(), Workspace.DEFINITIONS, token) { d ->
+                    llm.complete(sessionId, requestModel, store.messages(), Workspace.DEFINITIONS, token) { d ->
                         when (d) {
                             is LlmDelta.Text -> emit(AgentEvent.TextDelta(d.text))
                             is LlmDelta.Reasoning -> emit(AgentEvent.ReasoningDelta(d.text))
@@ -94,7 +95,7 @@ class Agent(
             }
             store.append(response.message)
             response.usage?.let { u ->
-                val record = ledger.record(sessionId, u)
+                val record = ledger.record(sessionId, u, requestModel)
                 onUsage(record)
                 emit(AgentEvent.StepCompleted(record))
             }

@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.opencrow.agent.ChatMessage
+import dev.opencrow.cost.DeepSeekPricing
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,16 +89,14 @@ fun CostBar(vm: MainViewModel) {
     val rate = if (u.inputTokens == 0L) "–" else "%.0f%%".format(u.cacheHitRate * 100)
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
-            if (c.pricesSet) {
-                Text("Spent $%.4f of $%.2f limit".format(c.costUsd, vm.settings.limitUsd), fontWeight = FontWeight.SemiBold)
-                Text("Without cache it would be $%.4f".format(c.uncachedUsd), style = MaterialTheme.typography.bodySmall)
-            } else {
-                Text("Set prices in Settings to see costs and enable the spending limit", style = MaterialTheme.typography.bodySmall)
-            }
+            Text("Spent ${usd(c.costUsd)} of ${usd(vm.settings.limitUsd)} limit", fontWeight = FontWeight.SemiBold)
+            if (c.uncachedUsd > c.costUsd) Text("Cache saved you ${usd(c.uncachedUsd - c.costUsd)}", style = MaterialTheme.typography.bodySmall)
             Text("Cache hit rate $rate · ${fmt(u.cacheHitTokens)} cached · ${fmt(u.cacheMissTokens)} uncached · ${fmt(u.outputTokens)} out", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
+
+private fun usd(d: Double) = if (d < 0.01 && d > 0) "$%.4f".format(d) else "$%.2f".format(d)
 
 private fun fmt(n: Long) = when {
     n >= 1_000_000 -> "%.1fM".format(n / 1e6)
@@ -201,67 +200,59 @@ fun SettingsScreen(vm: MainViewModel) {
     val s = vm.settings
     var key by remember { mutableStateOf("") }
     var model by remember { mutableStateOf(s.model) }
-    var baseUrl by remember { mutableStateOf(s.baseUrl) }
-    var hit by remember { mutableStateOf(num(s.priceHit)) }
-    var miss by remember { mutableStateOf(num(s.priceMiss)) }
-    var out by remember { mutableStateOf(num(s.priceOut)) }
     var limit by remember { mutableStateOf(num(s.limitUsd)) }
     var shell by remember { mutableStateOf(s.autoApproveShell) }
     var writes by remember { mutableStateOf(s.autoApproveWrites) }
     var saved by remember { mutableStateOf(false) }
+    fun save() {
+        vm.saveSettings(
+            AppSettings(
+                model = model,
+                limitUsd = (limit.toDoubleOrNull() ?: 1.0).coerceAtLeast(0.01),
+                autoApproveShell = shell,
+                autoApproveWrites = writes,
+            ),
+            apiKey = key.takeIf { it.isNotBlank() },
+        )
+        key = ""; saved = true
+    }
     Scaffold(topBar = {
-        TopAppBar(title = { Text("Settings") }, navigationIcon = { TextButton(onClick = { vm.screen = Screen.Projects }) { Text("Back") } })
+        TopAppBar(title = { Text(if (vm.hasApiKey) "Settings" else "Welcome to OpenCrow") }, navigationIcon = {
+            if (vm.hasApiKey) TextButton(onClick = { vm.screen = Screen.Projects }) { Text("Back") }
+        })
     }) { pad ->
         Column(Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("DeepSeek API", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(
                 key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text(if (vm.hasApiKey) "API key (saved, type to replace)" else "API key") },
+                label = { Text(if (vm.hasApiKey) "DeepSeek API key (saved, type to replace)" else "DeepSeek API key") },
                 visualTransformation = PasswordVisualTransformation(),
             )
-            OutlinedTextField(model, { model = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Model") })
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { vm.loadModels() }) { Text("Load models") }
+            if (!vm.hasApiKey) {
+                Text("Get one at platform.deepseek.com. That's all you need.", style = MaterialTheme.typography.bodySmall)
+                Button(onClick = { save(); if (vm.hasApiKey) vm.screen = Screen.Projects }, Modifier.fillMaxWidth(), enabled = key.isNotBlank()) { Text("Start") }
+                return@Column
             }
-            if (vm.models.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                vm.models.forEach { m -> OutlinedButton(onClick = { model = m }) { Text(m) } }
-            }
-            OutlinedTextField(baseUrl, { baseUrl = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("API base URL") })
-            Text("Keep one model per chat: switching models starts a cold cache.", style = MaterialTheme.typography.bodySmall)
 
             HorizontalDivider()
-            Text("Prices (USD per 1M tokens)", style = MaterialTheme.typography.titleMedium)
-            Text("Copy these from DeepSeek's pricing page for your model.", style = MaterialTheme.typography.bodySmall)
-            NumberField("Input, cache hit", hit) { hit = it }
-            NumberField("Input, cache miss", miss) { miss = it }
-            NumberField("Output", out) { out = it }
-            NumberField("Spending limit (USD)", limit) { limit = it }
+            Text("Model", style = MaterialTheme.typography.titleMedium)
+            ToggleRow("Flash: cheapest, good for most work", model == DeepSeekPricing.FLASH) { if (it) model = DeepSeekPricing.FLASH }
+            ToggleRow("V4 Pro: smarter, about 4x the price", model == DeepSeekPricing.PRO) { if (it) model = DeepSeekPricing.PRO }
+            Text("Changing model starts a cold cache for the next message.", style = MaterialTheme.typography.bodySmall)
+
+            HorizontalDivider()
+            Text("Spending", style = MaterialTheme.typography.titleMedium)
+            NumberField("Stop at (USD)", limit) { limit = it }
             CostBar(vm)
             OutlinedButton(onClick = { vm.resetSpending() }) { Text("Reset spending counter") }
+            Text("Prices are built in from DeepSeek's price list, including the half-price off-peak hours.", style = MaterialTheme.typography.bodySmall)
 
             HorizontalDivider()
             Text("Approvals", style = MaterialTheme.typography.titleMedium)
             ToggleRow("Run file writes and edits without asking", writes) { writes = it }
             ToggleRow("Run shell commands without asking", shell) { shell = it }
 
-            Button(onClick = {
-                vm.saveSettings(
-                    AppSettings(
-                        model = model.trim().ifEmpty { AppSettings().model },
-                        baseUrl = baseUrl.trim().ifEmpty { AppSettings().baseUrl },
-                        priceHit = hit.toDoubleOrNull() ?: 0.0,
-                        priceMiss = miss.toDoubleOrNull() ?: 0.0,
-                        priceOut = out.toDoubleOrNull() ?: 0.0,
-                        limitUsd = (limit.toDoubleOrNull() ?: 1.0).coerceAtLeast(0.01),
-                        autoApproveShell = shell,
-                        autoApproveWrites = writes,
-                    ),
-                    apiKey = key.takeIf { it.isNotBlank() },
-                )
-                key = ""; saved = true
-            }, Modifier.fillMaxWidth()) { Text("Save") }
+            Button(onClick = { save() }, Modifier.fillMaxWidth()) { Text("Save") }
             if (saved) Text("Saved.", color = MaterialTheme.colorScheme.primary)
-            vm.status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     }
 }

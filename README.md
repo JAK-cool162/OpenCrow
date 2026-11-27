@@ -35,8 +35,9 @@ Every push builds a debug APK on GitHub Actions. Open the repository's **Actions
 pick the latest **Build APK** run, download `opencrow-debug-apk`, unzip it and install
 `app-debug.apk` (allow "install unknown apps" for your browser or file manager).
 
-First launch: paste your DeepSeek API key in Settings, enter the prices from
-DeepSeek's pricing page and a spending limit, then create a project.
+First launch: paste your DeepSeek API key and tap **Start**. That's it. The model
+(`deepseek-flash` by default), DeepSeek's prices and a $1 spending limit are built in;
+you can change the model and limit in Settings.
 
 ## Status
 

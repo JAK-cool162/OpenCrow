@@ -1,19 +1,33 @@
 package dev.opencrow.cost
 
+import java.time.Instant
+
 /** One recorded model request inside a session. */
-data class TurnRecord(val sessionId: String, val turnIndex: Int, val usage: Usage, val costUsd: Double)
+data class TurnRecord(
+    val sessionId: String,
+    val turnIndex: Int,
+    val model: String,
+    val at: Instant,
+    val usage: Usage,
+    val costUsd: Double,
+    /** What the same tokens would have cost if none had been served from cache. */
+    val uncachedCostUsd: Double,
+)
 
 /**
- * Running record of what every session has cost, request by request.
+ * Running record of what every session has cost, request by request. Each request
+ * is priced for its own model and time (DeepSeek's off-peak discount).
  * Thread-safe: the agent records from a worker thread while the UI reads totals.
  */
-class CostLedger(private val prices: PriceTable) {
+class CostLedger(private val pricer: Pricer = DeepSeekPricing) {
     private val records = mutableListOf<TurnRecord>()
 
     @Synchronized
-    fun record(sessionId: String, usage: Usage): TurnRecord {
+    fun record(sessionId: String, usage: Usage, model: String, at: Instant = Instant.now()): TurnRecord {
+        val prices = pricer.price(model, at)
         val index = records.count { it.sessionId == sessionId }
-        return TurnRecord(sessionId, index, usage, prices.costUsd(usage)).also { records += it }
+        val uncached = prices.costUsd(Usage(0, usage.inputTokens, usage.outputTokens))
+        return TurnRecord(sessionId, index, model, at, usage, prices.costUsd(usage), uncached).also { records += it }
     }
 
     @Synchronized
@@ -28,10 +42,7 @@ class CostLedger(private val prices: PriceTable) {
     @Synchronized
     fun sessionCostUsd(sessionId: String): Double = turns(sessionId).sumOf { it.costUsd }
 
-    /** What the same tokens would have cost with no cache at all: shows the money caching saved (or failed to). */
+    /** What all recorded tokens would have cost with no cache: shows what caching saved. */
     @Synchronized
-    fun uncachedCostUsd(): Double {
-        val u = totalUsage()
-        return prices.costUsd(Usage(0, u.inputTokens, u.outputTokens))
-    }
+    fun uncachedCostUsd(): Double = records.sumOf { it.uncachedCostUsd }
 }
