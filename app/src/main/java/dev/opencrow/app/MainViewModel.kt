@@ -40,7 +40,7 @@ data class CostSummary(val usage: Usage, val costUsd: Double, val uncachedUsd: D
 /** What one turn (a user message and all the requests it caused) cost. */
 data class TurnUsage(val seconds: Long, val usage: Usage, val costUsd: Double, val requests: Int)
 
-data class ChatStats(val turns: Int, val steps: Int, val tokens: Long, val hitRate: Double?, val costUsd: Double)
+data class ChatStats(val turns: Int, val steps: Int, val tokens: Long, val hitRate: Double?, val costUsd: Double, val usage: Usage = Usage.ZERO)
 
 sealed interface UpdateState {
     data object Idle : UpdateState
@@ -357,6 +357,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             tokens = u.inputTokens + u.outputTokens,
             hitRate = if (u.inputTokens > 0) u.cacheHitRate else null,
             costUsd = turns.sumOf { it.costUsd },
+            usage = u,
         )
     }
 

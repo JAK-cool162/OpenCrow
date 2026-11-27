@@ -721,11 +721,14 @@ private fun StatsRow(vm: MainViewModel) {
         Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // Split by price class: cached input is ~1/50 of uncached and ~1/200 of output, so one
+        // "tokens" total hides where the money goes.
+        val u = s.usage
         Text("${s.turns} turns · ${s.steps} steps", fontSize = 12.sp, color = Ds.labelCaption)
         Spacer(Modifier.weight(1f))
         Text(
-            listOfNotNull("${compact(s.tokens)} tok", s.hitRate?.let { "%.0f%% cached".format(it * 100) }, usd(s.costUsd)).joinToString(" · "),
-            fontSize = 12.sp, color = Ds.labelCaption,
+            "${compact(u.cacheHitTokens)} cached · ${compact(u.cacheMissTokens)} new · ${compact(u.outputTokens)} out · ${usd(s.costUsd)}",
+            fontSize = 12.sp, color = Ds.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }
