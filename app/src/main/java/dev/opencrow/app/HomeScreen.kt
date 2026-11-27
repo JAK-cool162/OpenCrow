@@ -619,6 +619,8 @@ private fun toolInfo(call: ToolCall): Triple<ImageVector, String, String> {
         "github_clone" -> Triple(Icons.Outlined.Share, "Cloned", a?.s("repo") ?: "")
         "github_push" -> Triple(Icons.Outlined.Share, "Pushed to", "${a?.s("repo").orEmpty()}:${a?.s("branch").orEmpty()}")
         "create_plugin" -> Triple(Icons.Outlined.Add, "Created plugin", a?.s("name") ?: "")
+        "fetch" -> Triple(Icons.Outlined.Search, if (a?.s("save_to") != null) "Downloaded" else "Fetched", a?.s("url") ?: "")
+        "view_image" -> Triple(Icons.Outlined.Info, "Viewed", a?.s("path") ?: "")
         else -> Triple(Icons.Outlined.Build, "Plugin", call.function.name)
     }
 }
@@ -890,6 +892,7 @@ private fun ApprovalDialog(vm: MainViewModel, p: PendingApproval) {
         p.call.function.name == "github_api" -> "Change something on GitHub?"
         p.call.function.name == "github_clone" -> "Download from GitHub?"
         p.call.function.name == "create_plugin" -> "Install this plugin?"
+        p.call.function.name == "fetch" -> "Save a download outside the project?"
         p.outsideProject -> "Change a file outside the project?"
         p.call.function.name !in setOf("write_file", "edit_file") -> "Run plugin ${p.call.function.name}?"
         else -> "Allow ${p.call.function.name}?"
@@ -900,6 +903,7 @@ private fun ApprovalDialog(vm: MainViewModel, p: PendingApproval) {
         "edit_file" -> "${a?.s("path")}\n\n- ${a?.s("old_string")}\n+ ${a?.s("new_string")}".take(1500)
         "github_api" -> "${a?.s("method") ?: "GET"} ${a?.s("path")}" + (a?.get("body")?.let { "\n\n$it" } ?: "")
         "github_push" -> "Repository: ${a?.s("repo")}\nBranch: ${a?.s("branch")}\nMessage: ${a?.s("message")}\nFiles: ${a?.get("paths")}" + (a?.s("dir")?.let { "\nFrom folder: $it" } ?: "")
+        "fetch" -> "Download ${a?.s("url")}\nto ${a?.s("save_to")}"
         "github_clone" -> "${a?.s("repo")}${a?.s("ref")?.let { "@$it" } ?: ""} into ${a?.s("dir") ?: a?.s("repo")?.substringAfter('/')}/"
         "create_plugin" -> "${a?.s("name")}: ${a?.s("description")}\n\n${a?.s("script")}".take(3000)
         else -> p.call.function.arguments.take(1500)

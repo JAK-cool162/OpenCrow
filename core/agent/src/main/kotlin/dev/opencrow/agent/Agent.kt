@@ -124,7 +124,7 @@ class Agent(
                 } else {
                     ToolResult("The user declined this action.", isError = true)
                 }
-                store.append(ChatMessage.tool(call.id, result.text))
+                store.append(ChatMessage.tool(call.id, result.text).copy(images = result.images))
                 emit(AgentEvent.ToolFinished(call.id, call.function.name, result))
             }
             if (token.cancelled) {
@@ -200,6 +200,10 @@ class Agent(
             - run_shell uses the Android system shell (toybox). Common commands like ls, cat, grep, sed,
               find, mkdir and cp exist. git, python, node and compilers are usually not installed.
             - Keep tool output small: use search and line ranges instead of reading huge files.
+            - The shell has no curl, wget, python, node or git, and can't make HTTPS requests. For anything on
+              the web use the fetch tool (it saves files too). To look at a picture, use view_image.
+            - Plugins are shell scripts; a plugin can declare a download step (url and target) that the app
+              performs before the script runs, since the shell itself has no network access.
             - Phone storage: if the user turned on storage access in OpenCrow, absolute paths under /storage
               also work: /storage/emulated/0 is the phone's shared storage and USB drives appear as
               /storage/<ID> (list_dir /storage to find them). Without that setting those paths are refused.

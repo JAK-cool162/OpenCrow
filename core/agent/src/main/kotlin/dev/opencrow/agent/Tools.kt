@@ -12,7 +12,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /** Result text the model sees for one tool call. */
-data class ToolResult(val text: String, val isError: Boolean = false)
+data class ToolResult(val text: String, val isError: Boolean = false, val images: List<String>? = null)
 
 /**
  * The agent's tools, confined to one workspace directory.

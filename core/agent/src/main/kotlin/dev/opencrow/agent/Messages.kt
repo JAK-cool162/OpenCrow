@@ -12,6 +12,11 @@ data class ChatMessage(
     @SerialName("reasoning_content") val reasoningContent: String? = null,
     @SerialName("tool_calls") val toolCalls: List<ToolCall>? = null,
     @SerialName("tool_call_id") val toolCallId: String? = null,
+    /**
+     * Images as data URLs (stored in the chat, not as file paths, so later requests repeat
+     * exactly the same bytes even if the file is deleted). Sent as `image_url` content parts.
+     */
+    val images: List<String>? = null,
 ) {
     companion object {
         fun system(text: String) = ChatMessage("system", text)

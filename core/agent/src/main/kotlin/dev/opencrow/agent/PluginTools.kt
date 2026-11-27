@@ -19,13 +19,23 @@ import java.io.File
  *     plugins/<name>/disabled      present when the user turned it off
  *
  * The script receives the call's arguments as OPENCROW_ARGS (JSON) and, for simple
- * values, as ARG_<NAME> variables. `create_plugin` installs a new one (after the user
+ * values, as ARG_<NAME> variables. Because the phone's shell has no network access, a
+ * plugin can declare `"download": {"url": "...", "to": "..."}` ({arg} placeholders allowed):
+ * the app downloads the file first and passes its path as DOWNLOADED. `create_plugin` installs a new one (after the user
  * approves the script); it appears in chats started afterwards, because a chat's tool
  * list is frozen to keep the prompt cache warm.
  */
 class PluginTools(private val dir: File, private val workspace: Workspace) : ToolProvider {
 
-    data class Plugin(val name: String, val description: String, val parameters: JsonObject, val folder: File, val enabled: Boolean) {
+    data class Plugin(
+        val name: String,
+        val description: String,
+        val parameters: JsonObject,
+        val folder: File,
+        val enabled: Boolean,
+        /** Optional download step: {"url": template, "to": template}. */
+        val download: JsonObject? = null,
+    ) {
         val script: File get() = File(folder, "run.sh")
     }
 
@@ -40,6 +50,7 @@ class PluginTools(private val dir: File, private val workspace: Workspace) : Too
                 parameters = (meta["parameters"] as? JsonObject) ?: EMPTY_PARAMS,
                 folder = f,
                 enabled = !File(f, "disabled").exists(),
+                download = meta["download"] as? JsonObject,
             )
         }.getOrNull()
     }
@@ -82,8 +93,13 @@ class PluginTools(private val dir: File, private val workspace: Workspace) : Too
         val overwrite = args["overwrite"]?.jsonPrimitive?.booleanOrNull == true
         if (folder.exists() && !overwrite) return ToolResult("Error: a plugin named '$name' exists; set overwrite to replace it", true)
         folder.mkdirs()
+        val download = args["download"] as? JsonObject
+        if (download != null && (download.str("url").isNullOrBlank() || download.str("to").isNullOrBlank())) {
+            return ToolResult("Error: download needs both \"url\" and \"to\"", true)
+        }
         File(folder, "plugin.json").writeText(buildJsonObject {
             put("name", name); put("description", description); put("parameters", params)
+            if (download != null) put("download", download)
         }.toString())
         File(folder, "run.sh").apply { writeText(script.replace("\r\n", "\n")); setExecutable(true) }
         File(folder, "disabled").delete()
@@ -93,7 +109,20 @@ class PluginTools(private val dir: File, private val workspace: Workspace) : Too
     private fun runPlugin(name: String, args: JsonObject): ToolResult {
         val p = list().firstOrNull { it.name == name } ?: return ToolResult("Error: plugin '$name' is no longer installed", true)
         if (!p.enabled) return ToolResult("Error: plugin '$name' is turned off in Settings", true)
+        var downloaded: String? = null
+        p.download?.let { d ->
+            fun fill(t: String) = Regex("\\{([A-Za-z0-9_]+)}").replace(t) { m -> (args[m.groupValues[1]] as? JsonPrimitive)?.contentOrNull.orEmpty() }
+            val url = fill(d.str("url").orEmpty())
+            val to = workspace.resolve(fill(d.str("to").orEmpty()))
+            try {
+                Http.download(url, to)
+            } catch (e: Exception) {
+                return ToolResult("Error: download step failed: ${e.message}", true)
+            }
+            downloaded = to.path
+        }
         val env = buildMap {
+            downloaded?.let { put("DOWNLOADED", it) }
             put("OPENCROW_ARGS", args.toString())
             put("OPENCROW_PROJECT", workspace.root.path)
             put("OPENCROW_PLUGIN_DIR", p.folder.path)
@@ -109,11 +138,11 @@ class PluginTools(private val dir: File, private val workspace: Workspace) : Too
     companion object {
         private val NAME = Regex("[a-z][a-z0-9_]{1,39}")
         private val EMPTY_PARAMS = buildJsonObject { put("type", "object"); put("properties", buildJsonObject { }) }
-        val RESERVED = setOf("read_file", "write_file", "edit_file", "list_dir", "search", "run_shell", "create_plugin") + GitHubTools.NAMES
+        val RESERVED = setOf("read_file", "write_file", "edit_file", "list_dir", "search", "run_shell", "create_plugin", "fetch", "view_image") + GitHubTools.NAMES
 
         private val CREATE_DEF: JsonObject by lazy {
             AgentJson.parseToJsonElement(
-                """{"type":"function","function":{"name":"create_plugin","description":"Create a reusable tool (plugin) for future chats: a shell script plus declared parameters. The script runs in the project folder and gets the arguments as OPENCROW_ARGS (JSON) and ARG_<NAME> variables. Asks the user to approve the script. Available in new chats.","parameters":{"type":"object","properties":{"name":{"type":"string","description":"Tool name: lowercase letters, digits, underscores"},"description":{"type":"string","description":"What the tool does, for the model"},"parameters":{"type":"object","description":"JSON schema of the arguments, with type object"},"script":{"type":"string","description":"POSIX sh script (Android toybox)"},"overwrite":{"type":"boolean"}},"required":["name","description","script"]}}}""",
+                """{"type":"function","function":{"name":"create_plugin","description":"Create a reusable tool (plugin) for future chats: a shell script plus declared parameters. The script runs in the project folder and gets the arguments as OPENCROW_ARGS (JSON) and ARG_<NAME> variables. Asks the user to approve the script. Available in new chats.","parameters":{"type":"object","properties":{"name":{"type":"string","description":"Tool name: lowercase letters, digits, underscores"},"description":{"type":"string","description":"What the tool does, for the model"},"parameters":{"type":"object","description":"JSON schema of the arguments, with type object"},"script":{"type":"string","description":"POSIX sh script (Android toybox: no curl/wget/https)"},"download":{"type":"object","description":"Optional: {\"url\":..., \"to\":...} with {arg} placeholders; the app downloads it before the script runs and sets DOWNLOADED"},"overwrite":{"type":"boolean"}},"required":["name","description","script"]}}}""",
             ).jsonObject
         }
     }

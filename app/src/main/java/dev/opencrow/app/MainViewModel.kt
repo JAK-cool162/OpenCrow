@@ -16,6 +16,7 @@ import dev.opencrow.agent.ChatTitles
 import dev.opencrow.agent.GitHubAuth
 import dev.opencrow.agent.GitHubTools
 import dev.opencrow.agent.PluginTools
+import dev.opencrow.agent.WebTools
 import dev.opencrow.agent.ChatMessage
 import dev.opencrow.agent.ConversationStore
 import dev.opencrow.agent.DeepSeekClient
@@ -284,6 +285,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val extra = listOfNotNull(
             if (github) GitHubTools({ githubVault.get() }, workspace) else null,
             PluginTools(pluginsDir, workspace),
+            WebTools(workspace, AndroidImageEncoder, visionAvailable = { settings.model == DeepSeekPricing.FLASH }),
         )
         return Agent(
             extraTools = extra,
@@ -303,13 +305,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun approve(call: ToolCall, workspace: Workspace): Boolean {
         val path = runCatching {
-            Json.parseToJsonElement(call.function.arguments).jsonObject["path"]?.jsonPrimitive?.contentOrNull
+            val a = Json.parseToJsonElement(call.function.arguments).jsonObject
+            (a["path"] ?: a["save_to"])?.jsonPrimitive?.contentOrNull
         }.getOrNull()
         val outside = path != null && !workspace.isInsideProject(path)
         val auto = when (call.function.name) {
             "write_file", "edit_file" -> settings.autoApproveWrites && !outside
             "run_shell" -> settings.autoApproveShell
             "github_clone" -> settings.autoApproveWrites
+            "fetch" -> settings.autoApproveWrites && !outside
             // Changes GitHub or installs code: always ask.
             "github_api", "github_push", "create_plugin" -> false
             // Plugins are shell scripts: same rule as shell commands.

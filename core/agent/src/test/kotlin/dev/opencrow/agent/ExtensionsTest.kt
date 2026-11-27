@@ -187,4 +187,68 @@ class ExtensionsTest {
         runBlocking { agent(store, llm, ws, listOf(PluginTools(tmp.newFolder("plugins"), ws))).send("hi") {} }
         assertEquals(Workspace.DEFINITIONS.map { it.jsonObject.toolName() }, llm.toolNames.single())
     }
+
+    // ---------------- web and vision ----------------
+
+    private val png1x1 = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+
+    private fun webRoutes() = route { ex, key ->
+        when {
+            key.startsWith("GET /page") -> { ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8"); 200 to json("<html><head><script>var x=1</script><style>p{}</style></head><body><h1>Crows</h1><p>Clever &amp; social birds.</p></body></html>") }
+            key.startsWith("GET /bird.png") -> { ex.responseHeaders.add("Content-Type", "image/png"); 200 to png1x1 }
+            key.startsWith("GET /old") -> { ex.responseHeaders.add("Location", "/page"); 301 to ByteArray(0) }
+            else -> 404 to json("nope")
+        }
+    }
+
+    @Test fun fetchReturnsReadableTextAndFollowsRedirects() {
+        webRoutes()
+        val web = WebTools(Workspace(tmp.newFolder("p")))
+        val r = web.run("fetch", """{"url":"$base/old"}""")
+        assertFalse(r.text, r.isError)
+        assertTrue(r.text, r.text.contains("Crows\nClever & social birds."))
+        assertFalse(r.text.contains("var x"))
+        assertTrue(web.isReadOnly("fetch", kotlinx.serialization.json.buildJsonObject { }))
+    }
+
+    @Test fun fetchSavesBinaryAndViewImageAttachesIt() {
+        webRoutes()
+        val ws = Workspace(tmp.newFolder("p"))
+        val web = WebTools(ws)
+        assertTrue(web.run("fetch", """{"url":"$base/bird.png"}""").text.contains("not text"))
+        val saved = web.run("fetch", """{"url":"$base/bird.png","save_to":"img/bird.png"}""")
+        assertFalse(saved.text, saved.isError)
+        assertTrue(File(ws.root, "img/bird.png").length() > 0)
+        val seen = web.run("view_image", """{"path":"img/bird.png"}""")
+        assertFalse(seen.text, seen.isError)
+        assertTrue(seen.images!!.single().startsWith("data:image/png;base64,iVBOR"))
+        assertTrue(WebTools(ws, visionAvailable = { false }).run("view_image", """{"path":"img/bird.png"}""").text.contains("can't see images"))
+        File(ws.root, "notes.txt").writeText("hi")
+        assertTrue(web.run("view_image", """{"path":"notes.txt"}""").isError)
+    }
+
+    @Test fun imagesGoOnTheWireAsContentPartsAndStayByteStable() {
+        val msg = ChatMessage.tool("c1", "Image attached.").copy(images = listOf("data:image/png;base64,AAAA"))
+        assertEquals(
+            """{"role":"tool","content":[{"type":"text","text":"Image attached."},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}],"tool_call_id":"c1"}""",
+            RequestBody.wireMessage(msg),
+        )
+        // Plain messages serialize exactly as before images existed.
+        assertEquals("""{"role":"user","content":"hi"}""", RequestBody.wireMessage(ChatMessage.user("hi")))
+        // Stored and reloaded, the image message produces the same bytes.
+        val store = ConversationStore(tmp.newFolder("chat"))
+        store.append(msg)
+        assertEquals(RequestBody.wireMessage(msg), RequestBody.wireMessage(ConversationStore(File(tmp.root, "chat")).messages().single()))
+    }
+
+    @Test fun pluginDownloadStepRunsBeforeTheScript() {
+        webRoutes()
+        val ws = Workspace(tmp.newFolder("p"))
+        val plugins = PluginTools(tmp.newFolder("plugins"), ws)
+        val made = plugins.run("create_plugin", """{"name":"grab","description":"d","parameters":{"type":"object","properties":{"file":{"type":"string"}}},"download":{"url":"$base/{file}","to":"dl/{file}"},"script":"ls -l \"${'$'}DOWNLOADED\" | wc -l"}""")
+        assertFalse(made.text, made.isError)
+        val out = plugins.run("grab", """{"file":"bird.png"}""")
+        assertTrue(out.text, out.text.startsWith("1"))
+        assertTrue(File(ws.root, "dl/bird.png").exists())
+    }
 }

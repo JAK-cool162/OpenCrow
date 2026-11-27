@@ -3,6 +3,9 @@ package dev.opencrow.agent
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Builds the chat-completions request body by hand, in a fixed field order.
@@ -43,7 +46,20 @@ object RequestBody {
      * output, so the next request must repeat that output (reasoning and all) to keep
      * hitting the cache. DeepSeek Harness does the same with its thinking blocks.
      */
-    fun wireMessage(m: ChatMessage): String = AgentJson.encodeToString(m)
+    fun wireMessage(m: ChatMessage): String {
+        if (m.images.isNullOrEmpty()) return AgentJson.encodeToString(m)
+        // DeepSeek takes images in user, system and tool messages as content parts.
+        return buildJsonObject {
+            put("role", m.role)
+            put("content", buildJsonArray {
+                if (!m.content.isNullOrEmpty()) add(buildJsonObject { put("type", "text"); put("text", m.content) })
+                m.images.forEach { url ->
+                    add(buildJsonObject { put("type", "image_url"); put("image_url", buildJsonObject { put("url", url) }) })
+                }
+            })
+            if (m.toolCallId != null) put("tool_call_id", m.toolCallId)
+        }.toString()
+    }
 
     internal fun encode(element: JsonElement): String = AgentJson.encodeToString(element)
 }
