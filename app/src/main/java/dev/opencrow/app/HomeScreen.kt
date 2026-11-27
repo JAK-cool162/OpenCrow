@@ -754,6 +754,7 @@ private fun Composer(vm: MainViewModel) {
                 Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.padding(start = 2.dp).size(16.dp), tint = Ds.labelTertiary)
             }
             if (modelMenu) ModelSheet(vm) { modelMenu = false }
+            PeakBadge()
             Spacer(Modifier.weight(1f))
             Box(
                 Modifier.size(36.dp).scale(animateFloatAsState(if (canSend || vm.running) 1f else 0.9f, spring(dampingRatio = 0.5f), label = "send").value)
@@ -942,4 +943,19 @@ private fun ApprovalDialog(vm: MainViewModel, p: PendingApproval) {
         confirmButton = { Button(onClick = { vm.answerApproval(true, alwaysShell = always) }) { Text("Allow") } },
         dismissButton = { TextButton(onClick = { vm.answerApproval(false) }) { Text("Deny", color = Ds.labelSecondary) } },
     )
+}
+
+/** "Peak x2" while DeepSeek charges double (01-04 and 06-10 UTC on weekdays); rechecked every minute. */
+@Composable
+private fun PeakBadge() {
+    var peak by remember { mutableStateOf(DeepSeekPricing.isPeak(java.time.Instant.now())) }
+    LaunchedEffect(Unit) { while (true) { delay(60_000); peak = DeepSeekPricing.isPeak(java.time.Instant.now()) } }
+    AnimatedVisibility(peak) {
+        Text(
+            "Peak \u00d72",
+            Modifier.padding(start = 8.dp).clip(RoundedCornerShape(999.dp)).background(Ds.error.copy(alpha = 0.15f))
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            fontSize = 12.sp, color = Ds.error, fontWeight = FontWeight.Medium,
+        )
+    }
 }

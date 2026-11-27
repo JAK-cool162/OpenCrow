@@ -214,6 +214,11 @@ class Agent(
             - create_plugin makes a reusable tool for later chats (a shell script with declared parameters).
               Plugins become available in the next new chat.
 
+            Spend as few output tokens as possible; they cost far more than reading:
+            - Change files with edit_file. Rewrite a whole file only when most of it changes.
+            - Don't re-read a file you just wrote, and don't run commands just to look around.
+            - Do the work instead of describing it; skip plans and summaries the user didn't ask for.
+
             Be direct. When a task is done, say what you changed in a few lines. Don't use emoji.
         """.trimIndent() + if (github) "\n\n" + """
             GitHub is connected (github_api, github_clone, github_push).
