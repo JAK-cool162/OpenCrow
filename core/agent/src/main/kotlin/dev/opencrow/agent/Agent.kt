@@ -5,6 +5,7 @@ import dev.opencrow.cost.BudgetVerdict
 import dev.opencrow.cost.CostLedger
 import dev.opencrow.cost.TurnRecord
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
@@ -16,6 +17,8 @@ sealed interface AgentEvent {
     data class StepCompleted(val record: TurnRecord) : AgentEvent
     data class Warning(val verdict: BudgetVerdict) : AgentEvent
     data class Failed(val message: String) : AgentEvent
+    /** The request failed on the network and is being retried; drop any partial streamed text. */
+    data class Retrying(val attempt: Int, val maxAttempts: Int, val reason: String) : AgentEvent
     data object Finished : AgentEvent
 }
 
@@ -45,6 +48,7 @@ class Agent(
     private val systemPrompt: String,
     private val maxSteps: Int = 50,
     private val onUsage: (TurnRecord) -> Unit = {},
+    private val retryDelaysMs: List<Long> = listOf(2_000, 5_000, 10_000),
 ) {
     @Volatile private var cancel: CancelToken? = null
 
@@ -80,19 +84,7 @@ class Agent(
                 }
             }
             val requestModel = model()
-            val response = try {
-                runInterruptible {
-                    llm.complete(sessionId, requestModel, store.messages(), Workspace.DEFINITIONS, token) { d ->
-                        when (d) {
-                            is LlmDelta.Text -> emit(AgentEvent.TextDelta(d.text))
-                            is LlmDelta.Reasoning -> emit(AgentEvent.ReasoningDelta(d.text))
-                        }
-                    }
-                }
-            } catch (e: LlmException) {
-                emit(AgentEvent.Failed(if (token.cancelled) "Stopped." else e.message ?: "request failed"))
-                return
-            }
+            val response = requestWithRetry(sessionId, requestModel, token, emit) ?: return
             store.append(response.message)
             response.usage?.let { u ->
                 val record = ledger.record(sessionId, u, requestModel)
@@ -123,6 +115,46 @@ class Agent(
         emit(AgentEvent.Failed("Stopped after $maxSteps steps. Send another message to continue."))
     }
 
+    /**
+     * Sends one request. Network drops and temporary server errors are retried: nothing
+     * is appended to the history until a response completes, so a retry sends exactly
+     * the same bytes and still hits the cache.
+     */
+    private suspend fun requestWithRetry(sessionId: String, model: String, token: CancelToken, emit: (AgentEvent) -> Unit): LlmResponse? {
+        var attempt = 0
+        while (true) {
+            try {
+                return runInterruptible {
+                    llm.complete(sessionId, model, store.messages(), Workspace.DEFINITIONS, token) { d ->
+                        when (d) {
+                            is LlmDelta.Text -> emit(AgentEvent.TextDelta(d.text))
+                            is LlmDelta.Reasoning -> emit(AgentEvent.ReasoningDelta(d.text))
+                        }
+                    }
+                }
+            } catch (e: LlmException) {
+                if (token.cancelled) { emit(AgentEvent.Failed("Stopped.")); return null }
+                val retryable = e.httpStatus == null || e.httpStatus == 429 || e.httpStatus >= 500
+                if (!retryable || attempt >= retryDelaysMs.size) {
+                    emit(AgentEvent.Failed(friendly(e)))
+                    return null
+                }
+                emit(AgentEvent.Retrying(attempt + 1, retryDelaysMs.size, e.message ?: "network error"))
+                delay(retryDelaysMs[attempt])
+                attempt++
+                if (token.cancelled) { emit(AgentEvent.Failed("Stopped.")); return null }
+            }
+        }
+    }
+
+    private fun friendly(e: LlmException): String = when (e.httpStatus) {
+        401 -> "DeepSeek rejected the API key. Check it in Settings."
+        402 -> "Your DeepSeek balance is empty. Top up at platform.deepseek.com."
+        400 -> "DeepSeek rejected the request: ${e.message}"
+        null -> "Connection lost: ${e.message?.removePrefix("network error: ")}. Check your internet and send again."
+        else -> e.message ?: "request failed"
+    }
+
     /** If the app died mid tool round, answer the open calls (by appending) so the history stays valid. */
     private fun repairInterruptedToolRound() {
         val messages = store.messages()
@@ -145,6 +177,10 @@ class Agent(
             - run_shell uses the Android system shell (toybox). Common commands like ls, cat, grep, sed,
               find, mkdir and cp exist. git, python, node and compilers are usually not installed.
             - Keep tool output small: use search and line ranges instead of reading huge files.
+            - Phone storage: if the user turned on storage access in OpenCrow, absolute paths under /storage
+              also work: /storage/emulated/0 is the phone's shared storage and USB drives appear as
+              /storage/<ID> (list_dir /storage to find them). Without that setting those paths are refused.
+              Writing outside the project always asks the user first.
 
             Be direct. When a task is done, say what you changed in a few lines.
         """.trimIndent()

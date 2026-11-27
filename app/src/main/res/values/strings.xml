@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">OpenCrow</string>
+    <color name="launcher_bg">#16181D</color>
+    <style name="Theme.OpenCrow" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/launcher_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>

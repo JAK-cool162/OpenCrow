@@ -30,8 +30,16 @@ on Android: no Linux userspace, no Node.js.
   (`Android/data/dev.opencrow.app/files/projects/<name>`); conversations live in
   private storage.
 - The API key is encrypted with an Android Keystore AES-GCM key.
-- File reads never ask. Writes and edits run without asking by default; shell
-  commands ask first. Both can be changed in Settings.
+- File reads never ask. Writes and edits inside the project run without asking by default;
+  writes outside the project always ask; shell commands ask unless turned off.
+- With all-files access and the storage setting on, the agent can also reach `/storage`
+  (phone storage and USB drives).
+- `AgentService` is a foreground service that runs while the agent works, so Android
+  doesn't cut the connection in the background. Dropped requests are retried with the
+  identical body, so the retry still hits the cache.
+- Updates: CI publishes each build as a GitHub Release tagged `build-<versionCode>`.
+  `Updater` checks the latest release and installs it with `PackageInstaller`. All builds
+  are signed with the same key (`app/debug.keystore`), so updates keep app data.
 
 ## Why the core is plain Kotlin
 
@@ -41,6 +49,5 @@ is present.
 
 ## Not built yet
 
-- Foreground service, so long runs survive the app going to the background.
 - Compaction for very long chats.
 - git, Python or Node inside projects (the Android shell only has toybox tools).

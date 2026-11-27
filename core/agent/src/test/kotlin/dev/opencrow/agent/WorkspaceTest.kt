@@ -17,7 +17,7 @@ class WorkspaceTest {
         val w = ws()
         val r = w.run("read_file", """{"path":"../../etc/passwd"}""")
         assertTrue(r.isError)
-        assertTrue(r.text.contains("outside the workspace"))
+        assertTrue(r.text.contains("outside the project"))
         assertTrue(w.run("write_file", """{"path":"/tmp/evil","content":"x"}""").isError)
     }
 
@@ -63,5 +63,20 @@ class WorkspaceTest {
     @Test fun toolDefinitionsAreValidAndStable() {
         assertEquals(6, Workspace.DEFINITIONS.size)
         assertEquals(Workspace.DEFINITIONS.toString(), Workspace.DEFINITIONS.toString())
+    }
+
+    @Test fun extraRootsAllowStorageWhenEnabled() {
+        val storage = tmp.newFolder("storage")
+        File(storage, "usb").mkdirs()
+        File(storage, "usb/notes.txt").writeText("from the flash drive")
+        var enabled = false
+        val w = Workspace(tmp.newFolder("proj"), extraRoots = { if (enabled) listOf(storage) else emptyList() })
+        val path = File(storage, "usb/notes.txt").path
+        assertTrue(w.run("read_file", """{"path":"$path"}""").isError)
+        enabled = true
+        assertTrue(w.run("read_file", """{"path":"$path"}""").text.contains("from the flash drive"))
+        assertFalse(w.isInsideProject(path))
+        assertTrue(w.isInsideProject("src/a.kt"))
+        assertTrue(w.run("read_file", """{"path":"${tmp.root.path}/elsewhere"}""").isError)
     }
 }

@@ -5,7 +5,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -24,11 +28,29 @@ jobs:
       - name: Test core
         run: ./gradlew --no-daemon test
 
-      - name: Build debug APK
+      - name: Build APK
         run: ./gradlew --no-daemon :app:assembleDebug
+
+      - name: Name the APK
+        id: apk
+        run: |
+          code=$((GITHUB_RUN_NUMBER + 100))
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/debug/app-debug.apk "OpenCrow-0.3.$code.apk"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: opencrow-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: opencrow-apk
+          path: OpenCrow-*.apk
           if-no-files-found: error
+
+      # The app's updater reads the latest release; the tag carries the versionCode.
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ steps.apk.outputs.code }}
+          target_commitish: ${{ github.sha }}
+          name: OpenCrow 0.3.${{ steps.apk.outputs.code }}
+          body: ${{ github.event.head_commit.message }}
+          files: OpenCrow-*.apk
+          make_latest: "true"

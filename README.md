@@ -31,18 +31,22 @@ Requires JDK 17+.
 
 ## Install
 
-Every push builds a debug APK on GitHub Actions. Open the repository's **Actions** tab,
-pick the latest **Build APK** run, download `opencrow-debug-apk`, unzip it and install
-`app-debug.apk` (allow "install unknown apps" for your browser or file manager).
+Download the latest `OpenCrow-*.apk` from the repository's **Releases** page and open it
+on your phone. After that the app updates itself: Settings → Updates, or the banner in the
+project drawer. Updates keep your API key, projects and chats.
 
-First launch: paste your DeepSeek API key and tap **Start**. That's it. The model
-(`deepseek-flash` by default), DeepSeek's prices and a $1 spending limit are built in;
-you can change the model and limit in Settings.
+First launch: paste your DeepSeek API key and tap **Start**. The other setup items are optional:
+- **Files and USB drives**: all-files access, so the agent can read phone storage and flash drives
+  (turn on "Let the agent use phone storage" in Settings).
+- **Notifications**: progress and "done" while the app is in the background.
+- **Install updates**: lets OpenCrow update itself.
+- **Run in background**: stops the phone from cutting the connection mid-task.
 
 ## Status
 
-Early version. Works: chat, streaming, file and shell tools, approvals, cost and cache display,
-spending limit. Not yet: background runs, compaction for very long chats.
+Early version. Works: chat with streaming and Markdown, file and shell tools, approvals,
+phone storage and USB access, background runs, automatic retry on dropped connections,
+cost and cache display, spending limit, in-app updates. Not yet: compaction for very long chats.
 
 ## License
 

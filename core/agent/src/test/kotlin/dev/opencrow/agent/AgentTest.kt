@@ -140,4 +140,42 @@ class AgentTest {
         assertTrue(RequestBody.wireMessage(withTools).contains("reasoning_content"))
         assertFalse(RequestBody.wireMessage(plain).contains("reasoning_content"))
     }
+
+    @Test fun retriesNetworkDropsWithTheSameRequest() {
+        val dir = tmp.newFolder()
+        var calls = 0
+        val seen = mutableListOf<List<String>>()
+        val flaky = object : LlmClient {
+            override fun complete(sessionId: String, model: String, messages: List<ChatMessage>, tools: JsonArray, cancel: CancelToken, onDelta: (LlmDelta) -> Unit): LlmResponse {
+                seen += messages.map(RequestBody::wireMessage)
+                calls++
+                onDelta(LlmDelta.Text("partial"))
+                if (calls < 3) throw LlmException("network error: Software caused connection abort")
+                return LlmResponse(assistant("ok"), Usage(0, 10, 1), "stop")
+            }
+        }
+        val ledger = CostLedger(prices)
+        val a = Agent(ConversationStore(File(dir, "conv")), flaky, Workspace(File(dir, "ws")), ledger, BudgetGuard(ledger, 100.0),
+            { true }, { "deepseek-flash" }, "sys", retryDelaysMs = listOf(1, 1, 1))
+        val events = runTurn(a, "hi")
+        assertEquals(3, calls)
+        assertEquals(1, seen.toSet().size) // identical request every time
+        assertEquals(2, events.count { it is AgentEvent.Retrying })
+        assertFalse(events.any { it is AgentEvent.Failed })
+    }
+
+    @Test fun doesNotRetryBadKey() {
+        val dir = tmp.newFolder()
+        var calls = 0
+        val bad = object : LlmClient {
+            override fun complete(sessionId: String, model: String, messages: List<ChatMessage>, tools: JsonArray, cancel: CancelToken, onDelta: (LlmDelta) -> Unit): LlmResponse {
+                calls++; throw LlmException("HTTP 401", 401)
+            }
+        }
+        val ledger = CostLedger(prices)
+        val a = Agent(ConversationStore(File(dir, "conv")), bad, Workspace(File(dir, "ws")), ledger, null, { true }, { "m" }, "sys", retryDelaysMs = listOf(1, 1))
+        val events = runTurn(a, "hi")
+        assertEquals(1, calls)
+        assertTrue(events.any { it is AgentEvent.Failed && it.message.contains("API key") })
+    }
 }

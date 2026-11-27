@@ -4,6 +4,10 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// CI builds number themselves from the run number so every published build is newer
+// than the last; the in-app updater compares this against the latest GitHub release.
+val buildNumber = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0) + 100
+
 android {
     namespace = "dev.opencrow.app"
     compileSdk = 36
@@ -12,8 +16,8 @@ android {
         applicationId = "dev.opencrow.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = buildNumber
+        versionName = "0.3.$buildNumber"
     }
 
     signingConfigs {
@@ -50,9 +54,12 @@ kotlin {
 
 dependencies {
     implementation(project(":core:agent"))
+    implementation(libs.kotlinx.serialization.json)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
+    implementation(libs.compose.material.icons.core)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.lifecycle.runtime.compose)
 }

@@ -21,7 +21,12 @@ data class ToolResult(val text: String, val isError: Boolean = false)
  * stays part of the cached prefix. All output is cut to fixed limits the same way
  * every time.
  */
-class Workspace(root: File, private val shell: List<String> = defaultShell()) {
+class Workspace(
+    root: File,
+    private val shell: List<String> = defaultShell(),
+    /** Extra folders the user allowed (e.g. /storage for phone storage and USB drives). Read on every call. */
+    private val extraRoots: () -> List<File> = { emptyList() },
+) {
     val root: File = root.canonicalFile.also { it.mkdirs() }
 
     fun run(name: String, argumentsJson: String): ToolResult {
@@ -47,14 +52,25 @@ class Workspace(root: File, private val shell: List<String> = defaultShell()) {
         }
     }
 
-    /** Resolves a model-supplied path; refuses anything outside the workspace. */
+    /** Resolves a model-supplied path; refuses anything outside the project and the allowed extra roots. */
     fun resolve(path: String): File {
         val f = (if (File(path).isAbsolute) File(path) else File(root, path)).canonicalFile
-        if (f != root && !f.path.startsWith(root.path + File.separator)) throw ToolError("path is outside the workspace: $path")
-        return f
+        if (isUnder(f, root)) return f
+        if (extraRoots().any { isUnder(f, it.canonicalFile) }) return f
+        throw ToolError("path is outside the project: $path (storage access is off or the path is not under /storage)")
     }
 
-    private fun rel(f: File): String = if (f == root) "." else f.relativeTo(root).path
+    /** True when [path] (relative or absolute) points inside the project folder. */
+    fun isInsideProject(path: String): Boolean =
+        runCatching { isUnder((if (File(path).isAbsolute) File(path) else File(root, path)).canonicalFile, root) }.getOrDefault(false)
+
+    private fun isUnder(f: File, dir: File) = f == dir || f.path.startsWith(dir.path.trimEnd(File.separatorChar) + File.separator)
+
+    private fun rel(f: File): String = when {
+        f == root -> "."
+        isUnder(f, root) -> f.relativeTo(root).path
+        else -> f.path
+    }
 
     private fun readFile(path: String, offset: Int, limit: Int): ToolResult {
         val f = resolve(path)

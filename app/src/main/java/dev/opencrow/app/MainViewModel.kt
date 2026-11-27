@@ -1,8 +1,10 @@
 package dev.opencrow.app
 
 import android.app.Application
+import android.os.Environment
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -23,34 +25,59 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
-enum class Screen { Projects, Chat, Settings, Files }
+enum class Screen { Chat, Settings, Files }
 
-data class PendingApproval(val call: ToolCall, val answer: CompletableDeferred<Boolean>)
+data class PendingApproval(val call: ToolCall, val outsideProject: Boolean, val answer: CompletableDeferred<Boolean>)
 
 data class CostSummary(val usage: Usage, val costUsd: Double, val uncachedUsd: Double)
 
+data class ChatStats(val turns: Int, val steps: Int, val tokens: Long, val hitRate: Double?, val costUsd: Double)
+
+sealed interface UpdateState {
+    data object Idle : UpdateState
+    data object Checking : UpdateState
+    data object UpToDate : UpdateState
+    data class Available(val release: Release) : UpdateState
+    data class Downloading(val progress: Float) : UpdateState
+    data object Installing : UpdateState
+    data class Failed(val message: String) : UpdateState
+}
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val ctx get() = getApplication<Application>()
     private val vault = KeyVault(app)
     private val settingsStore = SettingsStore(app)
     private val usageLog = UsageLog(File(app.filesDir, "usage.csv"))
     private val projectsRoot = File(app.getExternalFilesDir(null) ?: app.filesDir, "projects").apply { mkdirs() }
     private val conversationsRoot = File(app.filesDir, "conversations").apply { mkdirs() }
 
-    var screen by mutableStateOf(if (vault.get() == null) Screen.Settings else Screen.Projects)
+    var screen by mutableStateOf(Screen.Chat)
     var settings by mutableStateOf(settingsStore.load()); private set
     var hasApiKey by mutableStateOf(vault.get() != null); private set
+    /** Set once the user has been through the setup screen. */
+    var setupDone by mutableStateOf(ctx.getSharedPreferences("ui", 0).getBoolean("setupDone", false)); private set
     val projects = mutableStateListOf<String>()
     var project by mutableStateOf<String?>(null); private set
 
     val messages = mutableStateListOf<ChatMessage>()
     var streamingText by mutableStateOf("")
+    var streamingReasoning by mutableStateOf("")
     var running by mutableStateOf(false); private set
-    var status by mutableStateOf<String?>(null)
+    var activity by mutableStateOf<String?>(null); private set
+    var error by mutableStateOf<String?>(null)
+    var notice by mutableStateOf<String?>(null)
     var pending by mutableStateOf<PendingApproval?>(null); private set
     var cost by mutableStateOf(CostSummary(Usage.ZERO, 0.0, 0.0)); private set
-    var lastHitRate by mutableStateOf<Double?>(null); private set
+    var chatStats by mutableStateOf(ChatStats(0, 0, 0, null, 0.0)); private set
+    val perms = mutableStateMapOf<Perm, Boolean>()
+    var update by mutableStateOf<UpdateState>(UpdateState.Idle); private set
+    var appVisible = true
 
     private var ledger = CostLedger()
     private var agent: Agent? = null
@@ -59,17 +86,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         rebuildLedger()
         refreshProjects()
+        refreshPermissions()
+        ctx.getSharedPreferences("ui", 0).getString("lastProject", null)?.let { if (File(projectsRoot, it).isDirectory) openProject(it) }
+        if (project == null) projects.firstOrNull()?.let { openProject(it) }
+        checkForUpdate(silent = true)
     }
 
     val workspaceDir: File? get() = project?.let { File(projectsRoot, it) }
+    val storageReady: Boolean get() = settings.storageAccess && perms[Perm.Storage] == true
+
+    // ---------- setup and permissions ----------
+
+    fun refreshPermissions() { Perm.entries.forEach { perms[it] = Permissions.granted(ctx, it) } }
+
+    fun finishSetup() {
+        setupDone = true
+        ctx.getSharedPreferences("ui", 0).edit().putBoolean("setupDone", true).apply()
+        if (perms[Perm.Storage] == true && !settings.storageAccess) saveSettings(settings.copy(storageAccess = true), null)
+    }
+
+    fun saveApiKey(key: String): Boolean {
+        vault.set(key)
+        hasApiKey = vault.get() != null
+        return hasApiKey
+    }
+
+    // ---------- projects ----------
 
     fun refreshProjects() {
         projects.clear()
-        projects += projectsRoot.listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.sorted()
+        projects += projectsRoot.listFiles().orEmpty().filter { it.isDirectory }.sortedByDescending { it.lastModified() }.map { it.name }
     }
 
     fun createProject(raw: String): String? {
-        val name = raw.trim().replace(Regex("[^A-Za-z0-9._ -]"), "").take(60)
+        val name = raw.trim().replace(Regex("[^\\p{L}\\p{N}._ -]"), "").take(60).trim()
         if (name.isEmpty() || name.startsWith(".")) return "Use letters, numbers, spaces, dots or dashes."
         if (File(projectsRoot, name).exists()) return "A project with that name already exists."
         File(projectsRoot, name).mkdirs()
@@ -78,48 +128,75 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return null
     }
 
+    fun deleteProject(name: String) {
+        if (running && project == name) return
+        File(projectsRoot, name).deleteRecursively()
+        File(conversationsRoot, name).deleteRecursively()
+        if (project == name) { project = null; store = null; agent = null; messages.clear() }
+        refreshProjects()
+        projects.firstOrNull()?.let { openProject(it) }
+    }
+
     fun openProject(name: String) {
+        if (running) return
         project = name
+        ctx.getSharedPreferences("ui", 0).edit().putString("lastProject", name).apply()
         val s = ConversationStore(File(conversationsRoot, name))
         store = s
         agent = buildAgent(name, s)
         messages.clear(); messages += s.messages()
-        streamingText = ""; status = null; lastHitRate = null
+        streamingText = ""; streamingReasoning = ""; error = null; notice = null; activity = null
+        refreshChatStats()
         screen = Screen.Chat
     }
 
-    private fun buildAgent(name: String, s: ConversationStore) = Agent(
-        store = s,
-        llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL),
-        workspace = Workspace(File(projectsRoot, name)),
-        ledger = ledger,
-        guard = BudgetGuard(ledger, settings.limitUsd),
-        approver = Approver { call -> approve(call) },
-        model = { settings.model },
-        systemPrompt = Agent.defaultSystemPrompt(name),
-        onUsage = { usageLog.append(UsageEntry(it.sessionId, it.usage, it.model, it.at)) },
-    )
+    private fun buildAgent(name: String, s: ConversationStore): Agent {
+        val workspace = Workspace(File(projectsRoot, name), extraRoots = {
+            if (storageReady) listOf(File("/storage"), Environment.getExternalStorageDirectory()) else emptyList()
+        })
+        return Agent(
+            store = s,
+            llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL),
+            workspace = workspace,
+            ledger = ledger,
+            guard = BudgetGuard(ledger, settings.limitUsd),
+            approver = Approver { call -> approve(call, workspace) },
+            model = { settings.model },
+            systemPrompt = Agent.defaultSystemPrompt(name),
+            onUsage = { usageLog.append(UsageEntry(it.sessionId, it.usage, it.model, it.at)) },
+        )
+    }
 
-    private suspend fun approve(call: ToolCall): Boolean {
+    // ---------- chat ----------
+
+    private suspend fun approve(call: ToolCall, workspace: Workspace): Boolean {
+        val path = runCatching {
+            Json.parseToJsonElement(call.function.arguments).jsonObject["path"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+        val outside = path != null && !workspace.isInsideProject(path)
         val auto = when (call.function.name) {
-            "write_file", "edit_file" -> settings.autoApproveWrites
+            "write_file", "edit_file" -> settings.autoApproveWrites && !outside
             "run_shell" -> settings.autoApproveShell
             else -> false
         }
         if (auto) return true
         val answer = CompletableDeferred<Boolean>()
-        withContext(Dispatchers.Main) { pending = PendingApproval(call, answer) }
+        withContext(Dispatchers.Main) { pending = PendingApproval(call, outside, answer) }
         return answer.await().also { withContext(Dispatchers.Main) { pending = null } }
     }
 
-    fun answerApproval(ok: Boolean) { pending?.answer?.complete(ok) }
+    fun answerApproval(ok: Boolean, alwaysShell: Boolean = false) {
+        if (ok && alwaysShell) saveSettings(settings.copy(autoApproveShell = true), null)
+        pending?.answer?.complete(ok)
+    }
 
     fun send(text: String) {
         val a = agent ?: return
         val s = store ?: return
         if (text.isBlank() || running) return
-        if (!hasApiKey) { status = "Add your DeepSeek API key in Settings first."; return }
-        running = true; status = null; streamingText = ""
+        if (!hasApiKey) { error = "Add your DeepSeek API key in Settings first."; return }
+        running = true; error = null; notice = null; streamingText = ""; streamingReasoning = ""; activity = "Thinking"
+        AgentService.start(ctx, "Working on ${project ?: "your project"}")
         viewModelScope.launch {
             a.send(text.trim()) { e -> viewModelScope.launch(Dispatchers.Main) { onEvent(e, s) } }
         }
@@ -127,24 +204,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun onEvent(e: AgentEvent, s: ConversationStore) {
         when (e) {
-            is AgentEvent.TextDelta -> streamingText += e.text
-            is AgentEvent.ReasoningDelta -> if (streamingText.isEmpty()) status = "Thinking…"
-            is AgentEvent.ToolStarted -> { syncMessages(s); status = "Running ${e.name}…" }
-            is AgentEvent.ToolFinished -> { syncMessages(s); status = null }
-            is AgentEvent.StepCompleted -> { lastHitRate = e.record.usage.cacheHitRate; syncMessages(s); refreshCost() }
-            is AgentEvent.Warning -> status = when (val v = e.verdict) {
-                is BudgetVerdict.Warn -> "Warning: spent $%.3f of your $%.2f limit.".format(v.spentUsd, v.limitUsd)
-                is BudgetVerdict.CacheBroken -> "Warning: cache hit rate is only %.0f%% in this chat.".format(v.hitRate * 100)
+            is AgentEvent.TextDelta -> { streamingText += e.text; activity = null }
+            is AgentEvent.ReasoningDelta -> { streamingReasoning += e.text; if (streamingText.isEmpty()) activity = "Thinking" }
+            is AgentEvent.ToolStarted -> { syncMessages(s); activity = toolLabel(e.name) }
+            is AgentEvent.ToolFinished -> { syncMessages(s); activity = "Thinking" }
+            is AgentEvent.StepCompleted -> { syncMessages(s); refreshCost(); refreshChatStats() }
+            is AgentEvent.Retrying -> {
+                streamingText = ""; streamingReasoning = ""
+                activity = "Connection dropped, retrying (${e.attempt}/${e.maxAttempts})"
+            }
+            is AgentEvent.Warning -> notice = when (val v = e.verdict) {
+                is BudgetVerdict.Warn -> "You've used %.0f%% of your spending limit.".format(v.spentUsd / v.limitUsd * 100)
+                is BudgetVerdict.CacheBroken -> "Cache hit rate is only %.0f%% in this chat. Starting a new chat may help.".format(v.hitRate * 100)
                 else -> null
             }
-            is AgentEvent.Failed -> status = e.message
-            AgentEvent.Finished -> { syncMessages(s); running = false; if (status?.startsWith("Running") == true || status == "Thinking…") status = null }
+            is AgentEvent.Failed -> error = e.message
+            AgentEvent.Finished -> {
+                syncMessages(s, force = true)
+                running = false; activity = null; streamingText = ""; streamingReasoning = ""
+                refreshChatStats()
+                AgentService.stop(ctx)
+                if (!appVisible) {
+                    val last = messages.lastOrNull { it.role == "assistant" && !it.content.isNullOrBlank() }?.content
+                    AgentService.notifyDone(ctx, if (error != null) "OpenCrow stopped" else "OpenCrow finished", error ?: last ?: "Task done")
+                }
+            }
         }
     }
 
-    private fun syncMessages(s: ConversationStore) {
+    private fun toolLabel(name: String) = when (name) {
+        "read_file" -> "Reading a file"
+        "write_file" -> "Writing a file"
+        "edit_file" -> "Editing a file"
+        "list_dir" -> "Listing files"
+        "search" -> "Searching"
+        "run_shell" -> "Running a command"
+        else -> name
+    }
+
+    private fun syncMessages(s: ConversationStore, force: Boolean = false) {
         val all = s.messages()
-        if (all.size != messages.size) { messages.clear(); messages += all; streamingText = "" }
+        if (force || all.size != messages.size) {
+            messages.clear(); messages += all; streamingText = ""; streamingReasoning = ""
+        }
     }
 
     fun stop() { agent?.stop(); pending?.answer?.complete(false) }
@@ -156,15 +258,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         openProject(name)
     }
 
+    // ---------- settings ----------
+
     fun saveSettings(new: AppSettings, apiKey: String?) {
-        if (apiKey != null) { vault.set(apiKey); hasApiKey = vault.get() != null }
+        if (!apiKey.isNullOrBlank()) saveApiKey(apiKey)
         settings = new
         settingsStore.save(new)
         rebuildLedger()
-        project?.let { name -> store?.let { agent = buildAgent(name, it) } }
+        if (!running) project?.let { name -> store?.let { agent = buildAgent(name, it) } }
     }
 
-    fun resetSpending() { usageLog.clear(); rebuildLedger(); project?.let { n -> store?.let { agent = buildAgent(n, it) } } }
+    fun resetSpending() {
+        usageLog.clear(); rebuildLedger()
+        if (!running) project?.let { n -> store?.let { agent = buildAgent(n, it) } }
+    }
 
     private fun rebuildLedger() {
         ledger = CostLedger()
@@ -175,4 +282,50 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun refreshCost() {
         cost = CostSummary(ledger.totalUsage(), ledger.totalCostUsd(), ledger.uncachedCostUsd())
     }
+
+    private fun refreshChatStats() {
+        val s = store ?: run { chatStats = ChatStats(0, 0, 0, null, 0.0); return }
+        val turns = ledger.turns(s.sessionId)
+        val u = turns.fold(Usage.ZERO) { a, r -> a + r.usage }
+        chatStats = ChatStats(
+            turns = messages.count { it.role == "user" },
+            steps = turns.size,
+            tokens = u.inputTokens + u.outputTokens,
+            hitRate = if (u.inputTokens > 0) u.cacheHitRate else null,
+            costUsd = turns.sumOf { it.costUsd },
+        )
+    }
+
+    // ---------- updates ----------
+
+    fun checkForUpdate(silent: Boolean = false) {
+        if (update is UpdateState.Checking || update is UpdateState.Downloading) return
+        update = UpdateState.Checking
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { Updater.latest() } }
+            update = result.fold(
+                onSuccess = { r -> if (r != null && r.versionCode > Updater.currentVersionCode(ctx)) UpdateState.Available(r) else if (silent) UpdateState.Idle else UpdateState.UpToDate },
+                onFailure = { if (silent) UpdateState.Idle else UpdateState.Failed(it.message ?: "check failed") },
+            )
+        }
+    }
+
+    /** Downloads and installs. Returns false if the install permission is still needed. */
+    fun installUpdate(): Boolean {
+        val r = (update as? UpdateState.Available)?.release ?: return true
+        if (!Permissions.granted(ctx, Perm.Install)) return false
+        update = UpdateState.Downloading(0f)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val apk = Updater.download(ctx, r) { p -> viewModelScope.launch(Dispatchers.Main) { update = UpdateState.Downloading(p) } }
+                    Updater.install(ctx, apk)
+                }
+            }
+            update = result.fold(onSuccess = { UpdateState.Installing }, onFailure = { UpdateState.Failed(it.message ?: "update failed") })
+        }
+        return true
+    }
+
+    val versionName: String get() = Updater.currentVersionName(ctx)
 }
