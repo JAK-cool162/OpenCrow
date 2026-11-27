@@ -24,6 +24,21 @@ on Android: no Linux userspace, no Node.js.
   `run_shell`. Every path is confined to the project folder. Output is capped at 20k chars.
 - `ConversationStore`: append-only `conversation.jsonl` + `session-id` per project.
 
+## Extensions
+
+- **Frozen tools per chat.** A chat saves its tool declarations (`tools.json`) at its first
+  message and sends exactly those for its whole life, so the cached prefix never changes.
+  New plugins or a GitHub sign-in only appear in chats started afterwards.
+- **GitHub** (`GitHubTools`, `GitHubAuth`): "Sign in with GitHub" uses GitHub's OAuth
+  device flow (scopes `repo workflow`); the token is stored encrypted. Tools:
+  `github_api` (any REST call: GET runs without asking, other methods ask),
+  `github_clone` (zipball into the project), `github_push` (one commit via the Git Data API, asks).
+  Needs the OAuth app's public client ID in `AppSettings.GITHUB_CLIENT_ID`.
+- **Plugins** (`PluginTools`): the agent can write its own tools with `create_plugin`
+  (asks the user to approve the script). A plugin is `plugins/<name>/plugin.json` plus `run.sh`;
+  arguments arrive as `OPENCROW_ARGS` (JSON) and `ARG_<NAME>`. Settings lists them with
+  on/off switches, the script and delete.
+
 ## App
 
 - Projects live in the app's external files folder

@@ -171,9 +171,9 @@ fun SetupCard(
 @Composable
 fun PermIcon(p: Perm) {
     when (p) {
-        Perm.Storage -> Text("📁")
+        Perm.Storage -> FolderGlyph(MaterialTheme.colorScheme.onSurface, 20.dp)
         Perm.Notifications -> Icon(Icons.Filled.Notifications, null)
         Perm.Install -> Icon(Icons.Filled.Refresh, null)
-        Perm.Battery -> Text("🔋")
+        Perm.Battery -> BatteryGlyph(MaterialTheme.colorScheme.onSurface)
     }
 }

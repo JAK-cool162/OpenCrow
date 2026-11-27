@@ -14,6 +14,7 @@ import java.util.UUID
 class ConversationStore(private val dir: File) {
     private val log = File(dir, "conversation.jsonl")
     private val idFile = File(dir, "session-id")
+    private val toolsFile = File(dir, "tools.json")
     private val cache = mutableListOf<ChatMessage>()
     private var loaded = false
 
@@ -48,11 +49,17 @@ class ConversationStore(private val dir: File) {
         cache += message
     }
 
+    /** The chat's frozen tool declarations (JSON array), or null before the chat starts. */
+    fun tools(): String? = toolsFile.takeIf { it.exists() }?.readText()?.ifBlank { null }
+
+    fun saveTools(json: String) { toolsFile.writeText(json) }
+
     /** "New chat": the only operation that starts an uncached session. */
     @Synchronized
     fun reset() {
         log.delete()
         idFile.delete()
+        toolsFile.delete()
         cache.clear()
         loaded = true
     }

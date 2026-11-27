@@ -4,6 +4,7 @@ import android.os.Environment
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -128,7 +129,7 @@ fun FilesScreen(vm: MainViewModel) {
                                 .padding(horizontal = 12.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(if (e.isDirectory) "📁" else "📄", Modifier.width(32.dp))
+                            Box(Modifier.width(32.dp)) { if (e.isDirectory) FolderGlyph(Ds.labelTertiary) else FileGlyph(Ds.labelTertiary) }
                             Text(e.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (e.isFile) Text(size(e.length()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

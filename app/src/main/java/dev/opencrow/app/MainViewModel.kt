@@ -13,6 +13,9 @@ import dev.opencrow.agent.Agent
 import dev.opencrow.agent.AgentEvent
 import dev.opencrow.agent.Approver
 import dev.opencrow.agent.ChatTitles
+import dev.opencrow.agent.GitHubAuth
+import dev.opencrow.agent.GitHubTools
+import dev.opencrow.agent.PluginTools
 import dev.opencrow.agent.ChatMessage
 import dev.opencrow.agent.ConversationStore
 import dev.opencrow.agent.DeepSeekClient
@@ -46,6 +49,14 @@ data class TurnUsage(val seconds: Long, val usage: Usage, val costUsd: Double, v
 
 data class ChatStats(val turns: Int, val steps: Int, val tokens: Long, val hitRate: Double?, val costUsd: Double, val usage: Usage = Usage.ZERO)
 
+sealed interface GitHubSignIn {
+    data object Idle : GitHubSignIn
+    data object Starting : GitHubSignIn
+    /** Waiting for the user to enter [code] on github.com. */
+    data class Waiting(val code: GitHubAuth.DeviceCode) : GitHubSignIn
+    data class Failed(val message: String) : GitHubSignIn
+}
+
 sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
@@ -59,6 +70,8 @@ sealed interface UpdateState {
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
     private val vault = KeyVault(app)
+    private val githubVault = KeyVault(app, KeyVault.GITHUB)
+    private val pluginsDir = File(app.filesDir, "plugins")
     private val settingsStore = SettingsStore(app)
     private val usageLog = UsageLog(File(app.filesDir, "usage.csv"))
     private val projectsRoot = File(app.getExternalFilesDir(null) ?: app.filesDir, "projects").apply { mkdirs() }
@@ -96,6 +109,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** HTML file shown in the in-app preview, and the screen to return to. */
     var previewFile by mutableStateOf<File?>(null); private set
     var previewReturn = Screen.Chat; private set
+    /** Signed-in GitHub account name, or null. */
+    var githubLogin by mutableStateOf(ctx.getSharedPreferences("ui", 0).getString("githubLogin", null)?.takeIf { githubVault.get() != null }); private set
+    var githubSignIn by mutableStateOf<GitHubSignIn>(GitHubSignIn.Idle); private set
+    private var signInJob: kotlinx.coroutines.Job? = null
+    val plugins = mutableStateListOf<PluginTools.Plugin>()
 
     private var ledger = CostLedger()
     private var agent: Agent? = null
@@ -105,6 +123,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         rebuildLedger()
         refreshProjects()
         refreshPermissions()
+        refreshPlugins()
         ctx.getSharedPreferences("ui", 0).getString("lastProject", null)?.let { if (File(projectsRoot, it).isDirectory) openProject(it) }
         if (project == null) projects.firstOrNull()?.let { openProject(it) }
         checkForUpdate(silent = true)
@@ -261,7 +280,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val workspace = Workspace(File(projectsRoot, name), extraRoots = {
             if (storageReady) listOf(File("/storage"), Environment.getExternalStorageDirectory()) else emptyList()
         })
+        val github = githubVault.get() != null
+        val extra = listOfNotNull(
+            if (github) GitHubTools({ githubVault.get() }, workspace) else null,
+            PluginTools(pluginsDir, workspace),
+        )
         return Agent(
+            extraTools = extra,
             store = s,
             llm = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL, effort = { settings.thinking }),
             workspace = workspace,
@@ -269,7 +294,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             guard = BudgetGuard(ledger, settings.limitUsd),
             approver = Approver { call -> approve(call, workspace) },
             model = { settings.model },
-            systemPrompt = Agent.defaultSystemPrompt(name),
+            systemPrompt = Agent.defaultSystemPrompt(name, github = github),
             onUsage = { r, raw -> usageLog.append(UsageEntry(r.sessionId, r.usage, r.model, r.at, r.requestId), raw) },
         )
     }
@@ -284,7 +309,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val auto = when (call.function.name) {
             "write_file", "edit_file" -> settings.autoApproveWrites && !outside
             "run_shell" -> settings.autoApproveShell
-            else -> false
+            "github_clone" -> settings.autoApproveWrites
+            // Changes GitHub or installs code: always ask.
+            "github_api", "github_push", "create_plugin" -> false
+            // Plugins are shell scripts: same rule as shell commands.
+            else -> settings.autoApproveShell
         }
         if (auto) return true
         val answer = CompletableDeferred<Boolean>()
@@ -346,6 +375,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     saveTurnUsage()
                 }
                 maybeTitleChat()
+                refreshPlugins()
                 running = false; activity = null; streamingText = ""; streamingReasoning = ""
                 refreshChatStats()
                 AgentService.stop(ctx)
@@ -485,6 +515,65 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Every recorded request, newest first, with DeepSeek's raw usage where we have it. */
     fun usageEntries(): Pair<List<UsageEntry>, Map<String, String>> = usageLog.load().asReversed() to usageLog.rawById()
+
+    // ---------- GitHub sign-in ----------
+
+    val githubAvailable: Boolean get() = AppSettings.GITHUB_CLIENT_ID.isNotBlank()
+
+    fun signInGitHub() {
+        if (!githubAvailable || signInJob?.isActive == true) return
+        val auth = GitHubAuth(AppSettings.GITHUB_CLIENT_ID)
+        githubSignIn = GitHubSignIn.Starting
+        signInJob = viewModelScope.launch {
+            val code = withContext(Dispatchers.IO) { runCatching { auth.start() } }.getOrElse {
+                githubSignIn = GitHubSignIn.Failed(it.message ?: "Couldn't reach GitHub."); return@launch
+            }
+            githubSignIn = GitHubSignIn.Waiting(code)
+            var interval = code.intervalSec
+            val deadline = System.currentTimeMillis() + code.expiresInSec * 1000L
+            while (System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(interval * 1000L)
+                when (val r = withContext(Dispatchers.IO) { runCatching { auth.poll(code) }.getOrElse { GitHubAuth.Poll.Pending } }) {
+                    is GitHubAuth.Poll.Token -> {
+                        githubVault.set(r.accessToken)
+                        val login = withContext(Dispatchers.IO) { runCatching { auth.login(r.accessToken) }.getOrNull() }
+                        githubLogin = login ?: "GitHub account"
+                        ctx.getSharedPreferences("ui", 0).edit().putString("githubLogin", githubLogin).apply()
+                        githubSignIn = GitHubSignIn.Idle
+                        notice = "Signed in to GitHub. GitHub tools are available in new chats."
+                        return@launch
+                    }
+                    GitHubAuth.Poll.Pending -> Unit
+                    is GitHubAuth.Poll.SlowDown -> interval += r.addSeconds
+                    is GitHubAuth.Poll.Failed -> { githubSignIn = GitHubSignIn.Failed(r.reason); return@launch }
+                }
+            }
+            githubSignIn = GitHubSignIn.Failed("The code expired. Try again.")
+        }
+    }
+
+    fun cancelGitHubSignIn() { signInJob?.cancel(); githubSignIn = GitHubSignIn.Idle }
+
+    fun signOutGitHub() {
+        githubVault.set(null)
+        githubLogin = null
+        ctx.getSharedPreferences("ui", 0).edit().remove("githubLogin").apply()
+    }
+
+    // ---------- plugins ----------
+
+    fun refreshPlugins() {
+        plugins.clear()
+        plugins += PluginTools(pluginsDir, Workspace(File(ctx.cacheDir, "plugin-scratch"))).list()
+    }
+
+    fun setPluginEnabled(name: String, on: Boolean) {
+        PluginTools(pluginsDir, Workspace(File(ctx.cacheDir, "plugin-scratch"))).setEnabled(name, on); refreshPlugins()
+    }
+
+    fun deletePlugin(name: String) {
+        PluginTools(pluginsDir, Workspace(File(ctx.cacheDir, "plugin-scratch"))).delete(name); refreshPlugins()
+    }
 
     val versionName: String get() = Updater.currentVersionName(ctx)
 }

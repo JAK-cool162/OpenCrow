@@ -2,6 +2,9 @@ package dev.opencrow.app
 
 import android.app.Activity
 import androidx.compose.foundation.border
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -147,6 +150,10 @@ fun SettingsScreen(vm: MainViewModel) {
                 if (!granted) FilledTonalButton(onClick = { Permissions.request(activity, Perm.Storage) }) { Text("Allow all files access") }
             }
 
+            Section("GitHub") { GitHubSection(vm) }
+
+            Section("Plugins") { PluginsSection(vm) }
+
             Section("Approvals") {
                 ToggleRow("File writes and edits", "Run inside the project without asking.", s.autoApproveWrites) {
                     vm.saveSettings(s.copy(autoApproveWrites = it), null)
@@ -217,3 +224,94 @@ private fun ToggleRow(title: String, desc: String, value: Boolean, enabled: Bool
         Switch(value, onChange, enabled = enabled)
     }
 }
+
+@Composable
+private fun GitHubSection(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val login = vm.githubLogin
+    when {
+        login != null -> {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Signed in as $login", fontWeight = FontWeight.Medium)
+                    Text("New chats can use workflows, clone and push. Changes on GitHub always ask first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                OutlinedButton(onClick = { vm.signOutGitHub() }) { Text("Sign out") }
+            }
+        }
+        !vm.githubAvailable -> Text(
+            "Sign in with GitHub isn't set up in this build yet.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        else -> when (val st = vm.githubSignIn) {
+            GitHubSignIn.Idle, is GitHubSignIn.Failed -> {
+                Text("Lets the agent run workflows, read build logs, clone repositories and push commits.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (st is GitHubSignIn.Failed) Text(st.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Button(onClick = { vm.signInGitHub() }) { Text("Sign in with GitHub") }
+            }
+            GitHubSignIn.Starting -> Text("Contacting GitHub…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            is GitHubSignIn.Waiting -> {
+                Text("Enter this code on GitHub:", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    st.code.userCode,
+                    fontSize = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 3.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                )
+                Row {
+                    Button(onClick = {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(st.code.userCode))
+                        runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(st.code.verificationUri))) }
+                    }) { Text("Copy code and open GitHub") }
+                    Spacer(Modifier.padding(4.dp))
+                    OutlinedButton(onClick = { vm.cancelGitHubSignIn() }) { Text("Cancel") }
+                }
+                Text("Waiting for you to approve… come back here afterwards.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PluginsSection(vm: MainViewModel) {
+    var viewing by remember { mutableStateOf<dev.opencrow.agent.PluginTools.Plugin?>(null) }
+    if (vm.plugins.isEmpty()) {
+        Text(
+            "None yet. Ask the agent to make one, e.g. \"create a plugin that zips the project\". New plugins appear in new chats.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    vm.plugins.forEach { p ->
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { viewing = p }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(p.name, fontWeight = FontWeight.Medium, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                Text(p.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            }
+            Switch(p.enabled, { vm.setPluginEnabled(p.name, it) })
+        }
+    }
+    viewing?.let { p ->
+        val script = remember(p) { runCatching { p.script.readText() }.getOrElse { "(can't read script)" } }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewing = null },
+            title = { Text(p.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(p.description, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        script.take(4000),
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(10.dp).scrollCapped(),
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp,
+                    )
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewing = null }) { Text("Close") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { vm.deletePlugin(p.name); viewing = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+        )
+    }
+}
+
+@Composable
+private fun Modifier.scrollCapped(): Modifier =
+    this.then(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()))

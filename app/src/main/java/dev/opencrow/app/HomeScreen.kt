@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -570,13 +571,13 @@ private fun UsageRow(t: TurnUsage) {
     }
 }
 
-/** "✦ Thought · first line…" — tap to read the whole reasoning. */
+/** "Thought · first line…" with a spark glyph; tap to read the whole reasoning. */
 @Composable
 private fun ThoughtRow(text: String, live: Boolean) {
     var open by remember { mutableStateOf(false) }
     val summary = text.trim().lineSequence().lastOrNull { it.isNotBlank() }.orEmpty()
     Column(Modifier.fillMaxWidth().quietClick { open = !open }) {
-        ProcessRow(glyph = { Text("✦", fontSize = 12.sp, color = Ds.labelTertiary) }) {
+        ProcessRow(glyph = { SparkGlyph(Ds.labelTertiary) }) {
             Text(if (live) "Thinking" else "Thought", fontSize = 13.sp, color = Ds.labelTertiary)
             if (!open) {
                 Box(Modifier.padding(horizontal = 8.dp).size(2.dp).background(Ds.labelCaption, CircleShape))
@@ -614,7 +615,11 @@ private fun toolInfo(call: ToolCall): Triple<ImageVector, String, String> {
         "list_dir" -> Triple(Icons.AutoMirrored.Outlined.List, "Listed", a?.s("path") ?: ".")
         "search" -> Triple(Icons.Outlined.Search, "Searched", a?.s("pattern") ?: "")
         "run_shell" -> Triple(Icons.Outlined.Build, "Ran", a?.s("command") ?: "")
-        else -> Triple(Icons.Outlined.Build, call.function.name, "")
+        "github_api" -> Triple(Icons.Outlined.Share, "GitHub", "${a?.s("method") ?: "GET"} ${a?.s("path").orEmpty()}")
+        "github_clone" -> Triple(Icons.Outlined.Share, "Cloned", a?.s("repo") ?: "")
+        "github_push" -> Triple(Icons.Outlined.Share, "Pushed to", "${a?.s("repo").orEmpty()}:${a?.s("branch").orEmpty()}")
+        "create_plugin" -> Triple(Icons.Outlined.Add, "Created plugin", a?.s("name") ?: "")
+        else -> Triple(Icons.Outlined.Build, "Plugin", call.function.name)
     }
 }
 
@@ -881,13 +886,22 @@ private fun ApprovalDialog(vm: MainViewModel, p: PendingApproval) {
     val isShell = p.call.function.name == "run_shell"
     val title = when {
         isShell -> "Run this command?"
+        p.call.function.name == "github_push" -> "Push to GitHub?"
+        p.call.function.name == "github_api" -> "Change something on GitHub?"
+        p.call.function.name == "github_clone" -> "Download from GitHub?"
+        p.call.function.name == "create_plugin" -> "Install this plugin?"
         p.outsideProject -> "Change a file outside the project?"
+        p.call.function.name !in setOf("write_file", "edit_file") -> "Run plugin ${p.call.function.name}?"
         else -> "Allow ${p.call.function.name}?"
     }
     val body = when (p.call.function.name) {
         "run_shell" -> "$ " + (a?.s("command") ?: p.call.function.arguments)
         "write_file" -> "${a?.s("path")}\n\n" + (a?.s("content") ?: "").take(1200)
         "edit_file" -> "${a?.s("path")}\n\n- ${a?.s("old_string")}\n+ ${a?.s("new_string")}".take(1500)
+        "github_api" -> "${a?.s("method") ?: "GET"} ${a?.s("path")}" + (a?.get("body")?.let { "\n\n$it" } ?: "")
+        "github_push" -> "Repository: ${a?.s("repo")}\nBranch: ${a?.s("branch")}\nMessage: ${a?.s("message")}\nFiles: ${a?.get("paths")}" + (a?.s("dir")?.let { "\nFrom folder: $it" } ?: "")
+        "github_clone" -> "${a?.s("repo")}${a?.s("ref")?.let { "@$it" } ?: ""} into ${a?.s("dir") ?: a?.s("repo")?.substringAfter('/')}/"
+        "create_plugin" -> "${a?.s("name")}: ${a?.s("description")}\n\n${a?.s("script")}".take(3000)
         else -> p.call.function.arguments.take(1500)
     }
     AlertDialog(

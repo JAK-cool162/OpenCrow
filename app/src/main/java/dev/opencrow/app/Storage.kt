@@ -14,12 +14,15 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** API key encrypted with a hardware-backed Android Keystore key. Never stored in plain text. */
-class KeyVault(context: Context) {
+/**
+ * Secrets (DeepSeek API key, GitHub sign-in token) encrypted with a hardware-backed
+ * Android Keystore key. Never stored in plain text.
+ */
+class KeyVault(context: Context, private val entry: String = KEY) {
     private val prefs = context.getSharedPreferences("vault", Context.MODE_PRIVATE)
 
     fun get(): String? {
-        val blob = prefs.getString(KEY, null) ?: return null
+        val blob = prefs.getString(entry, null) ?: return null
         return runCatching {
             val bytes = Base64.decode(blob, Base64.NO_WRAP)
             val cipher = Cipher.getInstance(TRANSFORM)
@@ -29,11 +32,11 @@ class KeyVault(context: Context) {
     }
 
     fun set(value: String?) {
-        if (value.isNullOrBlank()) { prefs.edit().remove(KEY).apply(); return }
+        if (value.isNullOrBlank()) { prefs.edit().remove(entry).apply(); return }
         val cipher = Cipher.getInstance(TRANSFORM)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey())
         val blob = cipher.iv + cipher.doFinal(value.trim().toByteArray(Charsets.UTF_8))
-        prefs.edit().putString(KEY, Base64.encodeToString(blob, Base64.NO_WRAP)).apply()
+        prefs.edit().putString(entry, Base64.encodeToString(blob, Base64.NO_WRAP)).apply()
     }
 
     private fun secretKey(): SecretKey {
@@ -49,10 +52,11 @@ class KeyVault(context: Context) {
         }.generateKey()
     }
 
-    private companion object {
-        const val KEY = "deepseek_api_key"
-        const val ALIAS = "opencrow_api_key"
-        const val TRANSFORM = "AES/GCM/NoPadding"
+    companion object {
+        const val GITHUB = "github_token"
+        private const val KEY = "deepseek_api_key"
+        private const val ALIAS = "opencrow_api_key"
+        private const val TRANSFORM = "AES/GCM/NoPadding"
     }
 }
 
@@ -68,6 +72,12 @@ data class AppSettings(
 ) {
     companion object {
         const val BASE_URL = "https://api.deepseek.com"
+
+        /**
+         * Client ID of the "OpenCrow" GitHub OAuth app (device flow enabled). Public, not a
+         * secret. Empty until the app is registered; Sign in with GitHub stays unavailable then.
+         */
+        const val GITHUB_CLIENT_ID = ""
     }
 }
 

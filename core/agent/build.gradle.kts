@@ -19,3 +19,8 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }
+
+tasks.test {
+    // Lets tests send PATCH through the desktop JDK's HttpURLConnection (Android supports it natively).
+    jvmArgs("--add-opens", "java.base/java.net=ALL-UNNAMED")
+}

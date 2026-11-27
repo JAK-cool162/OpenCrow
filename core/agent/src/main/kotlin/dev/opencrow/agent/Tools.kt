@@ -133,8 +133,10 @@ class Workspace(
         return ToolResult(cap(hits.joinToString("\n")) + if (hits.size >= MAX_HITS) "\n[stopped at $MAX_HITS matches]" else "")
     }
 
-    private fun runShell(command: String, timeoutSeconds: Int): ToolResult {
-        val proc = ProcessBuilder(shell + command).directory(root).redirectErrorStream(true).start()
+    /** Runs a shell command in the project folder; [env] adds environment variables. */
+    fun runShell(command: String, timeoutSeconds: Int, env: Map<String, String> = emptyMap()): ToolResult {
+        val proc = ProcessBuilder(shell + command).directory(root).redirectErrorStream(true)
+            .apply { environment().putAll(env) }.start()
         val out = StringBuilder()
         val reader = Thread {
             proc.inputStream.bufferedReader().use { r ->

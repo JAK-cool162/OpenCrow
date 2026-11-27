@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonArray
 
 sealed interface AgentEvent {
     data class TextDelta(val text: String) : AgentEvent
@@ -33,7 +35,8 @@ fun interface Approver {
  * Cache rules (taken from DeepSeek Harness):
  *  1. History is append-only. Nothing already sent is ever edited or reordered.
  *  2. The system prompt is written once, as the first message, and never changes.
- *  3. The tool list is a constant ([Workspace.DEFINITIONS]).
+ *  3. The tool list is frozen per chat: saved when the chat starts ([ConversationStore.tools]),
+ *     so installing a plugin or connecting GitHub only changes new chats.
  *  4. One stable session id per project ([ConversationStore.sessionId]).
  *  5. The user's text goes in unchanged: no pasted history, no timestamps up front.
  */
@@ -49,7 +52,23 @@ class Agent(
     private val maxSteps: Int = 50,
     private val onUsage: (TurnRecord, String?) -> Unit = { _, _ -> },
     private val retryDelaysMs: List<Long> = listOf(2_000, 5_000, 10_000),
+    /** Extra tools (GitHub, plugins) offered to chats started from now on. */
+    extraTools: List<ToolProvider> = emptyList(),
 ) {
+    private val toolbox = Toolbox(listOf(WorkspaceTools(workspace)) + extraTools)
+
+    /**
+     * The chat's tool declarations. Saved at the chat's first message and reused for every
+     * request after, so the request prefix never changes. Chats from before tools were
+     * saved used exactly [Workspace.DEFINITIONS]; they keep that.
+     */
+    private fun chatTools(): JsonArray {
+        store.tools()?.let { saved -> return AgentJson.parseToJsonElement(saved).jsonArray }
+        val tools = if (store.messages().isEmpty()) toolbox.definitions() else Workspace.DEFINITIONS
+        store.saveTools(tools.toString())
+        return tools
+    }
+
     @Volatile private var cancel: CancelToken? = null
 
     val isRunning: Boolean get() = cancel != null
@@ -61,6 +80,7 @@ class Agent(
         cancel = token
         try {
             repairInterruptedToolRound()
+            chatTools()
             if (store.messages().isEmpty()) store.append(ChatMessage.system(systemPrompt))
             store.append(ChatMessage.user(userText))
             loop(token, emit)
@@ -99,8 +119,8 @@ class Agent(
                     continue
                 }
                 emit(AgentEvent.ToolStarted(call.id, call.function.name, call.function.arguments))
-                val result = if (call.function.name in Workspace.READ_ONLY || approver.approve(call)) {
-                    runInterruptible { workspace.run(call.function.name, call.function.arguments) }
+                val result = if (toolbox.isReadOnly(call) || approver.approve(call)) {
+                    runInterruptible { toolbox.run(call) }
                 } else {
                     ToolResult("The user declined this action.", isError = true)
                 }
@@ -125,7 +145,7 @@ class Agent(
         while (true) {
             try {
                 return runInterruptible {
-                    llm.complete(sessionId, model, store.messages(), Workspace.DEFINITIONS, token) { d ->
+                    llm.complete(sessionId, model, store.messages(), chatTools(), token) { d ->
                         when (d) {
                             is LlmDelta.Text -> emit(AgentEvent.TextDelta(d.text))
                             is LlmDelta.Reasoning -> emit(AgentEvent.ReasoningDelta(d.text))
@@ -167,8 +187,11 @@ class Agent(
     }
 
     companion object {
-        /** Fixed per project. No dates, no device state, nothing that changes. */
-        fun defaultSystemPrompt(projectName: String): String = """
+        /**
+         * Written once per chat as its first message. No dates or device state.
+         * @param github whether GitHub tools are part of this chat's tool list.
+         */
+        fun defaultSystemPrompt(projectName: String, github: Boolean = false): String = ("""
             You are OpenCrow, a coding agent running on the user's Android phone.
             You work inside the project "$projectName". All paths are relative to the project root.
 
@@ -184,7 +207,16 @@ class Agent(
             - Web pages and games: OpenCrow can run HTML files itself. After writing an .html file, tell the user
               to tap "Preview" on that step (or open it from Files). Don't start a web server for this.
 
-            Be direct. When a task is done, say what you changed in a few lines.
-        """.trimIndent()
+            - create_plugin makes a reusable tool for later chats (a shell script with declared parameters).
+              Plugins become available in the next new chat.
+
+            Be direct. When a task is done, say what you changed in a few lines. Don't use emoji.
+        """.trimIndent() + if (github) "\n\n" + """
+            GitHub is connected (github_api, github_clone, github_push).
+            - github_api calls the GitHub REST API, e.g. GET /repos/{owner}/{repo}/actions/runs, or
+              POST /repos/{owner}/{repo}/actions/workflows/{file}/dispatches with {"ref":"main"} to run a workflow.
+            - github_clone downloads a repository into the project; github_push commits project files to a branch.
+            - Anything that changes GitHub asks the user first.
+        """.trimIndent() else "")
     }
 }
