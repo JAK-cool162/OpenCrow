@@ -23,13 +23,16 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Builds only run on the working branch, which isn't the default branch, so the
+      # action's default (save the cache only on the default branch) never saved anything.
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
-      - name: Test core
-        run: ./gradlew --no-daemon test
-
-      - name: Build APK
-        run: ./gradlew --no-daemon :app:assembleDebug
+      # One Gradle run: core tests plus the debug APK. Plain `test` also compiled the
+      # app's unused release variant.
+      - name: Test core and build APK
+        run: ./gradlew --no-daemon --build-cache :core:cost:test :core:agent:test :app:assembleDebug
 
       - name: Name the APK
         id: apk
