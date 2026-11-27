@@ -77,6 +77,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var chatStats by mutableStateOf(ChatStats(0, 0, 0, null, 0.0)); private set
     val perms = mutableStateMapOf<Perm, Boolean>()
     var update by mutableStateOf<UpdateState>(UpdateState.Idle); private set
+    /** When the running turn started (epoch ms), for the live "Working · 5s" header. */
+    var turnStartedAt by mutableStateOf(0L); private set
+    /** Seconds each finished turn took, keyed by the turn's user-message ordinal (0-based). */
+    val durations = mutableStateMapOf<Int, Long>()
     var appVisible = true
 
     private var ledger = CostLedger()
@@ -146,6 +150,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         agent = buildAgent(name, s)
         messages.clear(); messages += s.messages()
         streamingText = ""; streamingReasoning = ""; error = null; notice = null; activity = null
+        loadDurations(name)
         refreshChatStats()
         screen = Screen.Chat
     }
@@ -196,6 +201,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (text.isBlank() || running) return
         if (!hasApiKey) { error = "Add your DeepSeek API key in Settings first."; return }
         running = true; error = null; notice = null; streamingText = ""; streamingReasoning = ""; activity = "Thinking"
+        turnStartedAt = System.currentTimeMillis()
         AgentService.start(ctx, "Working on ${project ?: "your project"}")
         viewModelScope.launch {
             a.send(text.trim()) { e -> viewModelScope.launch(Dispatchers.Main) { onEvent(e, s) } }
@@ -221,6 +227,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             is AgentEvent.Failed -> error = e.message
             AgentEvent.Finished -> {
                 syncMessages(s, force = true)
+                val ordinal = messages.count { it.role == "user" } - 1
+                if (ordinal >= 0) {
+                    durations[ordinal] = ((System.currentTimeMillis() - turnStartedAt) / 1000).coerceAtLeast(1)
+                    project?.let { saveDurations(it) }
+                }
                 running = false; activity = null; streamingText = ""; streamingReasoning = ""
                 refreshChatStats()
                 AgentService.stop(ctx)
@@ -255,8 +266,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (running) return
         val name = project ?: return
         store?.reset()
+        durationsFile(name).delete()
         openProject(name)
     }
+
+    private fun durationsFile(name: String) = File(File(conversationsRoot, name), "durations.csv")
+
+    private fun loadDurations(name: String) {
+        durations.clear()
+        durationsFile(name).takeIf { it.exists() }?.readLines()?.forEach { line ->
+            val p = line.split(',')
+            if (p.size == 2) p[0].toIntOrNull()?.let { k -> p[1].toLongOrNull()?.let { v -> durations[k] = v } }
+        }
+    }
+
+    private fun saveDurations(name: String) {
+        runCatching { durationsFile(name).writeText(durations.entries.sortedBy { it.key }.joinToString("") { "${it.key},${it.value}\n" }) }
+    }
+
+    fun setModel(id: String) { if (!running) saveSettings(settings.copy(model = id), null) }
 
     // ---------- settings ----------
 

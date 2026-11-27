@@ -10,7 +10,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -25,49 +27,87 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val Dark = darkColorScheme(
-    primary = Color(0xFF8AB4F8),
-    onPrimary = Color(0xFF0B1B33),
-    primaryContainer = Color(0xFF2B3A55),
-    onPrimaryContainer = Color(0xFFDCE6FF),
-    secondaryContainer = Color(0xFF2A2D35),
-    onSecondaryContainer = Color(0xFFE3E5EC),
-    background = Color(0xFF16181D),
-    onBackground = Color(0xFFE6E7EB),
-    surface = Color(0xFF16181D),
-    onSurface = Color(0xFFE6E7EB),
-    onSurfaceVariant = Color(0xFFA3A7B1),
-    surfaceContainerLowest = Color(0xFF111317),
-    surfaceContainerLow = Color(0xFF1A1C21),
-    surfaceContainer = Color(0xFF1E2026),
-    surfaceContainerHigh = Color(0xFF25282F),
-    surfaceContainerHighest = Color(0xFF2F323A),
-    outline = Color(0xFF5A5E68),
-    outlineVariant = Color(0xFF33363E),
-    error = Color(0xFFF2B8B5),
-    tertiary = Color(0xFF81C995),
+/**
+ * Colors taken from DeepSeek Harness's design tokens
+ * (packages/client/ui-theme/src/styles/design-platform.css).
+ */
+data class DsColors(
+    val bgBase: Color,
+    val layer1: Color,
+    val layer2: Color,
+    val layer3: Color,
+    val bubble: Color,
+    val input: Color,
+    val selector: Color,
+    val labelPrimary: Color,
+    val labelSecondary: Color,
+    val labelTertiary: Color,
+    val labelCaption: Color,
+    val borderL1: Color,
+    val borderL2: Color,
+    val accent: Color,
+    val success: Color,
+    val error: Color,
+    val hover: Color,
 )
 
-private val Light = lightColorScheme(
-    primary = Color(0xFF1F5FBF),
-    primaryContainer = Color(0xFFD8E4FF),
-    onPrimaryContainer = Color(0xFF0B1B33),
-    background = Color(0xFFFAFAFC),
-    surface = Color(0xFFFAFAFC),
-    surfaceContainerLow = Color(0xFFF3F4F7),
-    surfaceContainer = Color(0xFFEEEFF3),
-    surfaceContainerHigh = Color(0xFFE8E9EE),
-    surfaceContainerHighest = Color(0xFFE1E3E9),
-    tertiary = Color(0xFF1E8E3E),
+private val DsDark = DsColors(
+    bgBase = Color(0xFF151517), layer1 = Color(0xFF232324), layer2 = Color(0xFF2C2C2E), layer3 = Color(0xFF353638),
+    bubble = Color(0xFF2C2C2E), input = Color(0xFF2C2C2E), selector = Color(0xFF353638),
+    labelPrimary = Color(0xFFF9FAFB), labelSecondary = Color(0xFFCFD3D6), labelTertiary = Color(0xFFADB2B8), labelCaption = Color(0xFF81858C),
+    borderL1 = Color(0x0FFFFFFF), borderL2 = Color(0x1FFFFFFF),
+    accent = Color(0xFF4176E6), success = Color(0xFF22C55E), error = Color(0xFFF25A5A), hover = Color(0x14FFFFFF),
+)
+
+private val DsLight = DsColors(
+    bgBase = Color(0xFFFFFFFF), layer1 = Color(0xFFFFFFFF), layer2 = Color(0xFFF5F6F7), layer3 = Color(0xFFF1F3F5),
+    bubble = Color(0xFFEDF3FE), input = Color(0xFFFFFFFF), selector = Color(0xFFF5F6F7),
+    labelPrimary = Color(0xFF0F1115), labelSecondary = Color(0xFF61666B), labelTertiary = Color(0xFF81858C), labelCaption = Color(0xFFADB2B8),
+    borderL1 = Color(0x0A000000), borderL2 = Color(0x1A000000),
+    accent = Color(0xFF4176E6), success = Color(0xFF22C55E), error = Color(0xFFEC1313), hover = Color(0x0F263148),
+)
+
+val LocalDs = staticCompositionLocalOf { DsDark }
+
+/** Shortcut: `Ds.labelTertiary` etc. inside composables. */
+val Ds: DsColors @Composable get() = LocalDs.current
+
+private fun scheme(d: DsColors, dark: Boolean) = (if (dark) darkColorScheme() else lightColorScheme()).copy(
+    primary = d.labelPrimary,
+    onPrimary = d.bgBase,
+    primaryContainer = d.layer2,
+    onPrimaryContainer = d.labelPrimary,
+    secondaryContainer = d.layer3,
+    onSecondaryContainer = d.labelPrimary,
+    tertiary = d.success,
+    background = d.bgBase,
+    onBackground = d.labelPrimary,
+    surface = d.bgBase,
+    onSurface = d.labelPrimary,
+    onSurfaceVariant = d.labelTertiary,
+    surfaceContainerLowest = d.bgBase,
+    surfaceContainerLow = d.layer1,
+    surfaceContainer = d.layer1,
+    surfaceContainerHigh = d.layer2,
+    surfaceContainerHighest = d.layer3,
+    outline = d.labelCaption,
+    outlineVariant = d.borderL2,
+    error = d.error,
+    errorContainer = if (dark) Color(0xFF3A1D1D) else Color(0xFFFEE2E2),
+    onErrorContainer = d.labelPrimary,
 )
 
 @Composable
 private fun OpenCrowTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light, content = content)
+    val dark = isSystemInDarkTheme()
+    val ds = if (dark) DsDark else DsLight
+    CompositionLocalProvider(LocalDs provides ds) {
+        MaterialTheme(colorScheme = scheme(ds, dark), content = content)
+    }
 }
 
-/** Green used for "done" checks; tertiary in both schemes. */
-val MaterialTheme.success: Color @Composable get() = colorScheme.tertiary
+/** Green used for "done" checks. */
+val MaterialTheme.success: Color @Composable get() = Ds.success
 
 @Composable
 private fun App(vm: MainViewModel = viewModel()) {
