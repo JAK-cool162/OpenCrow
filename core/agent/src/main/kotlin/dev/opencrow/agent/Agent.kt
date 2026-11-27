@@ -15,6 +15,8 @@ sealed interface AgentEvent {
     data class TextDelta(val text: String) : AgentEvent
     data class ReasoningDelta(val text: String) : AgentEvent
     data class ToolStarted(val callId: String, val name: String, val arguments: String) : AgentEvent
+    /** Output a running command printed so far (a chunk; append it). */
+    data class ToolOutput(val callId: String, val chunk: String) : AgentEvent
     data class ToolFinished(val callId: String, val name: String, val result: ToolResult) : AgentEvent
     data class StepCompleted(val record: TurnRecord) : AgentEvent
     data class Warning(val verdict: BudgetVerdict) : AgentEvent
@@ -132,7 +134,10 @@ class Agent(
                 }
                 emit(AgentEvent.ToolStarted(call.id, call.function.name, call.function.arguments))
                 val result = if (toolbox.isReadOnly(call) || approver.approve(call)) {
-                    runInterruptible { toolbox.run(call) }
+                    runInterruptible {
+                        Workspace.liveOutput.set { chunk -> emit(AgentEvent.ToolOutput(call.id, chunk)) }
+                        try { toolbox.run(call) } finally { Workspace.liveOutput.remove() }
+                    }
                 } else {
                     ToolResult("The user declined this action.", isError = true)
                 }

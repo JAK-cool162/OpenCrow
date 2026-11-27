@@ -63,6 +63,18 @@ class LinuxEnv(private val ctx: Context) {
      * /workspace and, when [storage] is given, phone storage at /storage.
      */
     fun run(project: File, storage: File?, command: String, timeoutSeconds: Int, workdir: String? = null): ToolResult {
+        val (cmd, env) = prootCommand(project, storage, command, workdir)
+        return Workspace(project).runProcess(cmd, timeoutSeconds, env, replaceEnv = true)
+    }
+
+    /** Starts a long-running process inside Linux (MCP command servers); stdin/stdout stay open. */
+    fun start(project: File, storage: File?, command: String): Process {
+        val (cmd, env) = prootCommand(project, storage, command, null)
+        project.mkdirs()
+        return ProcessBuilder(cmd).directory(project).apply { environment().clear(); environment().putAll(env) }.start()
+    }
+
+    private fun prootCommand(project: File, storage: File?, command: String, workdir: String?): Pair<List<String>, Map<String, String>> {
         val cmd = buildList {
             add(proot.path)
             add("--kill-on-exit"); add("--link2symlink"); add("-0")
@@ -85,7 +97,7 @@ class LinuxEnv(private val ctx: Context) {
             "PATH" to "/system/bin",
             "HOME" to home.path,
         )
-        return Workspace(project).runProcess(cmd, timeoutSeconds, env, replaceEnv = true)
+        return cmd to env
     }
 
     companion object {

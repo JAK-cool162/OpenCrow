@@ -439,7 +439,9 @@ private fun turnsOf(messages: List<ChatMessage>): List<Turn> {
 private fun ChatList(vm: MainViewModel, modifier: Modifier) {
     val list = rememberLazyListState()
     val turns = remember(vm.messages.size) { turnsOf(vm.messages) }
-    val results = remember(vm.messages.size) { vm.messages.filter { it.role == "tool" }.associate { it.toolCallId to it.content.orEmpty() } }
+    val toolMsgs = remember(vm.messages.size) { vm.messages.filter { it.role == "tool" }.associateBy { it.toolCallId } }
+    val results = remember(toolMsgs) { toolMsgs.mapValues { it.value.content.orEmpty() } }
+    val toolImages = remember(toolMsgs) { toolMsgs.mapValues { it.value.images.orEmpty() }.filterValues { it.isNotEmpty() } }
     LaunchedEffect(turns.size, vm.messages.size, vm.streamingText.length / 160, vm.running) {
         if (turns.isNotEmpty()) list.animateScrollToItem(turns.size - 1, scrollOffset = 100_000)
     }
@@ -455,7 +457,7 @@ private fun ChatList(vm: MainViewModel, modifier: Modifier) {
         items(turns, key = { it.ordinal }) { t ->
             val live = vm.running && t === turns.last()
             Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = spring(stiffness = Spring.StiffnessMediumLow))) {
-                TurnView(vm, t, results, live)
+                TurnView(vm, t, results, toolImages, live)
             }
         }
     }
@@ -490,7 +492,7 @@ private fun EmptyChat(vm: MainViewModel, modifier: Modifier) {
 }
 
 @Composable
-private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, live: Boolean) {
+private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, toolImages: Map<String?, List<String>>, live: Boolean) {
     if (dev.opencrow.agent.Compaction.isSummary(t.user) && t.steps.isEmpty()) {
         SummaryRow(t.user.content.orEmpty())
         return
@@ -509,7 +511,7 @@ private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, 
                     if (m !== t.answer && !m.content.isNullOrBlank()) {
                         Text(m.content!!.trim(), Modifier.padding(start = 22.dp, top = 2.dp, bottom = 2.dp), fontSize = 14.sp, lineHeight = 22.sp, color = Ds.labelSecondary)
                     }
-                    m.toolCalls.orEmpty().forEach { ToolRow(vm, it, results[it.id]) }
+                    m.toolCalls.orEmpty().forEach { ToolRow(vm, it, results[it.id], toolImages[it.id].orEmpty()) }
                 }
                 if (live && vm.streamingReasoning.isNotBlank() && vm.streamingText.isEmpty()) ThoughtRow(vm.streamingReasoning, live = true)
             }
@@ -565,14 +567,17 @@ private fun UserBubble(text: String, images: List<String> = emptyList()) {
 
 /** Decodes a data: URL image once and shows it cropped to the given box. */
 @Composable
-private fun DataUrlImage(url: String, modifier: Modifier) {
+private fun DataUrlImage(url: String, modifier: Modifier, fit: Boolean = false) {
     val bmp = remember(url.length, url.hashCode()) {
         runCatching {
             val bytes = android.util.Base64.decode(url.substringAfter(","), android.util.Base64.DEFAULT)
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
         }.getOrNull()
     }
-    if (bmp != null) androidx.compose.foundation.Image(bmp, null, modifier, contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+    if (bmp != null) androidx.compose.foundation.Image(
+        bmp, null, modifier,
+        contentScale = if (fit) androidx.compose.ui.layout.ContentScale.Fit else androidx.compose.ui.layout.ContentScale.Crop,
+    )
 }
 
 /** "Completed in 3s ⌄" / shimmering "Working · 5s", with a hairline underneath. */
@@ -697,12 +702,15 @@ private fun toolInfo(call: ToolCall): Triple<ImageVector, String, String> {
         "fetch" -> Triple(Icons.Outlined.Search, if (a?.s("save_to") != null) "Downloaded" else "Fetched", a?.s("url") ?: "")
         "view_image" -> Triple(Icons.Outlined.Info, "Viewed", a?.s("path") ?: "")
         "subagent" -> Triple(Icons.Outlined.Person, "Subagent", a?.s("description") ?: "")
-        else -> Triple(Icons.Outlined.Build, "Plugin", call.function.name)
+        else -> if (call.function.name.startsWith("mcp__")) {
+            val rest = call.function.name.removePrefix("mcp__")
+            Triple(Icons.Outlined.Share, rest.substringBefore("__"), rest.substringAfter("__", rest))
+        } else Triple(Icons.Outlined.Build, "Plugin", call.function.name)
     }
 }
 
 @Composable
-private fun ToolRow(vm: MainViewModel, call: ToolCall, result: String?) {
+private fun ToolRow(vm: MainViewModel, call: ToolCall, result: String?, images: List<String> = emptyList()) {
     var open by remember { mutableStateOf(false) }
     val (icon, verb, target) = toolInfo(call)
     val failed = result != null && (result.startsWith("Error") || result.contains("declined") || Regex("\\[exit code:? [1-9]").containsMatchIn(result))
@@ -715,6 +723,16 @@ private fun ToolRow(vm: MainViewModel, call: ToolCall, result: String?) {
             )
             val htmlPath = target.takeIf { call.function.name in setOf("write_file", "edit_file", "write", "edit") && (it.endsWith(".html", true) || it.endsWith(".htm", true)) }
             when {
+                result == null && vm.liveCallId == call.id -> {
+                    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+                    LaunchedEffect(call.id) { while (true) { kotlinx.coroutines.delay(1000); now = System.currentTimeMillis() } }
+                    val secs = ((now - vm.liveStartedAt) / 1000).coerceAtLeast(0)
+                    Text(
+                        if (secs < 60) "${secs}s" else "${secs / 60}m ${secs % 60}s",
+                        Modifier.padding(end = 6.dp), fontSize = 12.sp, color = Ds.labelCaption, fontFamily = FontFamily.Monospace,
+                    )
+                    Box(Modifier.size(6.dp).background(Ds.accent, CircleShape))
+                }
                 result == null -> Box(Modifier.size(6.dp).background(Ds.accent, CircleShape))
                 failed -> Text("failed", fontSize = 12.sp, color = Ds.error)
                 htmlPath != null -> Text(
@@ -726,6 +744,11 @@ private fun ToolRow(vm: MainViewModel, call: ToolCall, result: String?) {
                 else -> Unit
             }
         }
+        // While a command runs, show what it prints as it prints it.
+        val running = result == null && vm.liveCallId == call.id
+        if (running && !open && vm.liveOutput.isNotBlank()) {
+            Box(Modifier.padding(start = 22.dp, top = 4.dp, bottom = 6.dp)) { MonoBox(vm.liveOutput.takeLast(3000), follow = true) }
+        }
         AnimatedVisibility(open) {
             Column(Modifier.padding(start = 22.dp, top = 4.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val a = args(call)
@@ -733,22 +756,34 @@ private fun ToolRow(vm: MainViewModel, call: ToolCall, result: String?) {
                     "write_file", "write" -> a?.s("content")?.let { CodeBlock((a.s("path") ?: a.s("file_path"))?.substringAfterLast('.') ?: "", it.take(6000)) }
                     "edit_file", "edit" -> MonoBox("- ${a?.s("old_string")}\n+ ${a?.s("new_string")}")
                     "apply_patch" -> CodeBlock("patch", a?.s("input").orEmpty().take(8000))
-                    "run_shell", "bash", "linux" -> MonoBox("$ ${a?.s("command")}\n\n${result.orEmpty()}")
+                    "run_shell", "bash", "linux" -> MonoBox("$ ${a?.s("command")}\n\n${result ?: if (running) vm.liveOutput.takeLast(3000) else ""}", follow = running)
                     else -> Unit
                 }
                 if (call.function.name !in setOf("run_shell", "bash", "linux")) result?.let { MonoBox(it) }
             }
         }
+        // Images a tool returned (read_image, MCP screenshots): always visible, tap the row for details.
+        images.forEach { img ->
+            DataUrlImage(
+                img,
+                Modifier.padding(start = 22.dp, top = 4.dp, bottom = 6.dp).fillMaxWidth(0.75f).heightIn(max = 360.dp)
+                    .clip(RoundedCornerShape(12.dp)),
+                fit = true,
+            )
+        }
     }
 }
 
 @Composable
-private fun MonoBox(text: String) {
+private fun MonoBox(text: String, follow: Boolean = false) {
+    val scroll = rememberScrollState()
+    // Live output: keep the newest lines in view.
+    if (follow) LaunchedEffect(text.length) { scroll.scrollTo(scroll.maxValue) }
     SelectionContainer {
         Text(
             text.take(8000),
             Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(12.dp)).background(Ds.layer1)
-                .verticalScroll(rememberScrollState()).padding(12.dp),
+                .verticalScroll(scroll).padding(12.dp),
             fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp, color = Ds.labelSecondary,
         )
     }

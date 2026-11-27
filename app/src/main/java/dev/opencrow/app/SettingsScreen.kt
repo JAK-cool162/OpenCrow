@@ -400,6 +400,7 @@ private fun MiscTab(vm: MainViewModel) {
     }
     Section("GitHub") { GitHubSection(vm) }
     Section("Plugins") { PluginsSection(vm) }
+    Section("MCP servers") { McpSection(vm) }
     Section("Permissions") {
         Perm.entries.forEach { p ->
             SetupCard({ PermIcon(p) }, p.title, null, p.why, vm.perms[p] == true) { Permissions.request(activity, p) }
@@ -527,6 +528,72 @@ private fun PluginsSection(vm: MainViewModel) {
             confirmButton = { androidx.compose.material3.TextButton(onClick = { viewing = null }) { Text("Close") } },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { vm.deletePlugin(p.name); viewing = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
         )
+    }
+}
+
+/**
+ * MCP servers: ready-made tool packs (Notion, Slack, databases, browsers, memory...).
+ * A remote URL, or a command run in the Linux environment.
+ */
+@Composable
+private fun McpSection(vm: MainViewModel) {
+    var adding by remember { mutableStateOf(false) }
+    Text(
+        "Connect ready-made tools for the agent. Use a server's URL, or a command like npx -y @modelcontextprotocol/server-memory" +
+            (if (vm.linuxInstalled) " (commands run in your Linux environment)." else " (install the Linux environment above to run npx or uvx servers).") +
+            " Servers' tools appear in new chats.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    vm.mcpServers.forEach { srv ->
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(srv.id, fontWeight = FontWeight.Medium, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    Text(
+                        srv.url ?: srv.command.orEmpty(), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    )
+                }
+                Switch(srv.enabled, { vm.setMcpEnabled(srv.id, it) })
+            }
+            vm.mcpStatus[srv.id]?.let { st ->
+                Text(
+                    st, style = MaterialTheme.typography.bodySmall,
+                    color = if (st.startsWith("Error")) MaterialTheme.colorScheme.error else if (st.contains("tool")) MaterialTheme.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4,
+                )
+            }
+            Row {
+                androidx.compose.material3.TextButton(onClick = { vm.testMcpServer(srv) }, enabled = srv.enabled) { Text("Test") }
+                androidx.compose.material3.TextButton(onClick = { vm.removeMcpServer(srv.id) }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+            }
+        }
+    }
+    if (!adding) {
+        OutlinedButton(onClick = { adding = true }) { Text("Add server") }
+    } else {
+        var name by remember { mutableStateOf("") }
+        var target by remember { mutableStateOf("") }
+        var token by remember { mutableStateOf("") }
+        var err by remember { mutableStateOf<String?>(null) }
+        val remote = target.trim().startsWith("http")
+        OutlinedTextField(name, { name = it; err = null }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Name") }, placeholder = { Text("memory") })
+        OutlinedTextField(
+            target, { target = it; err = null }, Modifier.fillMaxWidth(), label = { Text("URL or command") },
+            placeholder = { Text("https://… or npx -y @modelcontextprotocol/server-memory") },
+        )
+        if (remote) OutlinedTextField(
+            token, { token = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Token (optional)") },
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            supportingText = { Text("Sent as Authorization: Bearer. Stored encrypted.") },
+        )
+        err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { err = vm.saveMcpServer(name, target, token); if (err == null) adding = false }) { Text("Save and test") }
+            androidx.compose.material3.TextButton(onClick = { adding = false }) { Text("Cancel") }
+        }
     }
 }
 

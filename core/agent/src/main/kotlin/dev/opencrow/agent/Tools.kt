@@ -145,6 +145,7 @@ class Workspace(
         val proc = ProcessBuilder(cmd).directory(root).redirectErrorStream(true)
             .apply { if (replaceEnv) environment().clear(); environment().putAll(env) }.start()
         val out = StringBuilder()
+        val live = liveOutput.get()
         val reader = Thread {
             proc.inputStream.bufferedReader().use { r ->
                 val buf = CharArray(8192)
@@ -152,6 +153,7 @@ class Workspace(
                     val n = r.read(buf)
                     if (n < 0) break
                     synchronized(out) { if (out.length < MAX_SHELL_CAPTURE) out.append(buf, 0, n) }
+                    live?.let { cb -> runCatching { cb(String(buf, 0, n)) } }
                 }
             }
         }.apply { isDaemon = true; start() }
@@ -166,6 +168,8 @@ class Workspace(
     private class ToolError(message: String) : Exception(message)
 
     companion object {
+        /** Set by the agent while a tool runs: receives command output as it arrives (for the UI). */
+        val liveOutput = ThreadLocal<((String) -> Unit)?>()
         const val MAX_OUTPUT = 20_000
         const val MAX_READ_BYTES = 2_000_000L
         const val MAX_LIST = 500

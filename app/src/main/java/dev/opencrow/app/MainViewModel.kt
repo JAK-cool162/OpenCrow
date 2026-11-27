@@ -97,6 +97,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val messages = mutableStateListOf<ChatMessage>()
     var streamingText by mutableStateOf("")
+    /** The tool call running now, when it started, and the output it printed so far (tail). */
+    var liveCallId by mutableStateOf<String?>(null)
+    var liveStartedAt by mutableStateOf(0L)
+    var liveOutput by mutableStateOf("")
     var streamingReasoning by mutableStateOf("")
     var running by mutableStateOf(false); private set
     var activity by mutableStateOf<String?>(null); private set
@@ -130,6 +134,54 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Linux environment status line for Settings; null when idle. */
     var linuxProgress by mutableStateOf<String?>(null); private set
     var linuxInstalled by mutableStateOf(linux.installed); private set
+
+    // ---------- MCP servers ----------
+    private val mcpStore = McpStore(app)
+    private val mcp = McpManager(mcpStore, linux) { if (storageReady) File("/storage") else null }
+    var mcpServers by mutableStateOf(mcpStore.load()); private set
+    /** Per server: "Testing…", "5 tools: a, b…" or an error, shown under it in Settings. */
+    val mcpStatus = androidx.compose.runtime.mutableStateMapOf<String, String>()
+
+    /** Adds or replaces a server. Returns an error message, or null when saved. */
+    fun saveMcpServer(name: String, urlOrCommand: String, token: String): String? {
+        val id = McpStore.cleanId(name)
+        if (id.isEmpty()) return "Give the server a name (letters and numbers)."
+        val v = urlOrCommand.trim()
+        if (v.isEmpty()) return "Enter a URL or a command."
+        val remote = v.startsWith("http://") || v.startsWith("https://")
+        val cfg = McpServerConfig(id, url = v.takeIf { remote }, command = v.takeIf { !remote })
+        mcp.close(id)
+        mcpStore.save(mcpStore.load().filter { it.id != id } + cfg)
+        if (remote) mcpStore.token(id).set(token.ifBlank { null }) else mcpStore.token(id).set(null)
+        mcpServers = mcpStore.load()
+        testMcpServer(cfg)
+        return null
+    }
+
+    fun setMcpEnabled(id: String, on: Boolean) {
+        if (!on) mcp.close(id)
+        mcpStore.save(mcpStore.load().map { if (it.id == id) it.copy(enabled = on) else it })
+        mcpServers = mcpStore.load()
+    }
+
+    fun removeMcpServer(id: String) {
+        mcp.close(id)
+        mcpStore.token(id).set(null)
+        mcpStore.save(mcpStore.load().filter { it.id != id })
+        mcpServers = mcpStore.load()
+        mcpStatus.remove(id)
+    }
+
+    fun testMcpServer(cfg: McpServerConfig) {
+        mcpStatus[cfg.id] = if (cfg.isRemote || linux.installed) "Connecting…" else "Connecting… (first run of npx/uvx can take a minute)"
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { mcp.test(cfg, File(projectsRoot, project ?: "scratch")) }
+            mcpStatus[cfg.id] = r.fold(
+                { t -> if (t.isEmpty()) "Connected, but it offers no tools." else "${t.size} tool${if (t.size == 1) "" else "s"}: ${t.take(6).joinToString(", ")}${if (t.size > 6) "…" else ""}" },
+                { "Error: ${it.message}" },
+            )
+        }
+    }
     var linuxSize by mutableStateOf(0L); private set
     /** A recording the agent is waiting for; MainActivity shows the recording window. */
     var recording by mutableStateOf<RecordRequest?>(null); private set
@@ -309,6 +361,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (linux.installed) dev.opencrow.agent.LinuxTools { command, secs, workdir ->
                 linux.run(File(projectsRoot, name), if (storageReady) File("/storage") else null, command, secs, workdir)
             } else null,
+            mcp.forProject(File(projectsRoot, name)).takeIf { it.isNotEmpty() }?.let { dev.opencrow.agent.McpTools(it) },
         )
         val deepseek = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL, effort = { settings.thinking })
         val llm = dev.opencrow.agent.RoutingLlmClient(deepseek) { id -> providerClient(id) }
@@ -464,8 +517,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         when (e) {
             is AgentEvent.TextDelta -> { streamingText += e.text; activity = null }
             is AgentEvent.ReasoningDelta -> { streamingReasoning += e.text; if (streamingText.isEmpty()) activity = "Thinking" }
-            is AgentEvent.ToolStarted -> { syncMessages(s); activity = toolLabel(e.name) }
-            is AgentEvent.ToolFinished -> { syncMessages(s); activity = "Thinking" }
+            is AgentEvent.ToolStarted -> {
+                syncMessages(s); activity = toolLabel(e.name)
+                liveCallId = e.callId; liveStartedAt = System.currentTimeMillis(); liveOutput = ""
+            }
+            is AgentEvent.ToolOutput -> if (e.callId == liveCallId) liveOutput = (liveOutput + e.chunk).takeLast(6000)
+            is AgentEvent.ToolFinished -> { syncMessages(s); activity = "Thinking"; if (e.callId == liveCallId) { liveCallId = null; liveOutput = "" } }
             is AgentEvent.StepCompleted -> {
                 val ordinal = (messages.count { it.role == "user" } - 1).coerceAtLeast(0)
                 val prev = turnUsage[ordinal]
@@ -531,7 +588,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         "record_html" -> "Recording a video"
         "github_api", "github_clone", "github_push" -> "Talking to GitHub"
         "create_plugin" -> "Creating a plugin"
-        else -> "Running plugin $name"
+        else -> if (name.startsWith("mcp__")) "Using ${name.removePrefix("mcp__").substringBefore("__")}" else "Running plugin $name"
     }
 
     private fun syncMessages(s: ConversationStore, force: Boolean = false) {
