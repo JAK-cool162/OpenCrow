@@ -31,6 +31,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -40,6 +43,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+/** DSH assistant body: 16sp with 24sp line height (14px/24px on desktop, scaled for phones). */
+private val Body = androidx.compose.ui.text.TextStyle(fontSize = 16.sp, lineHeight = 26.sp)
 
 /** Markdown blocks the renderer understands. Anything else is shown as a paragraph. */
 private sealed interface Block {
@@ -105,13 +111,13 @@ private fun parse(md: String): List<Block> {
     return out
 }
 
-private val INLINE = Regex("(`[^`]+`)|(\\*\\*[^*]+\\*\\*)|(__[^_]+__)|(\\*[^*\\s][^*]*\\*)|(\\[[^\\]]+\\]\\([^)]+\\))")
+private val INLINE = Regex("(`[^`]+`)|(\\*\\*[^*]+\\*\\*)|(__[^_]+__)|(\\*[^*\\s][^*]*\\*)|(\\[[^\\]]+\\]\\([^)]+\\))|(https?://[^\\s)<>`]+)")
 
 /** Inline styles: **bold**, *italic*, `code`, [links](url). */
 @Composable
 private fun inline(text: String): AnnotatedString {
-    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
-    val link = MaterialTheme.colorScheme.primary
+    val codeBg = Ds.layer2
+    val link = Ds.accent
     return remember(text, codeBg, link) {
         buildAnnotatedString {
             var last = 0
@@ -119,12 +125,18 @@ private fun inline(text: String): AnnotatedString {
                 append(text.substring(last, m.range.first))
                 val s = m.value
                 when {
-                    s.startsWith("`") -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg, fontSize = 14.sp)) { append(" ${s.trim('`')} ") }
+                    s.startsWith("`") -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg, fontSize = 14.sp)) { append("\u2009${s.trim('`')}\u2009") }
                     s.startsWith("**") || s.startsWith("__") -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(s.substring(2, s.length - 2)) }
                     s.startsWith("*") -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(s.substring(1, s.length - 1)) }
                     s.startsWith("[") -> {
                         val label = s.substringAfter('[').substringBefore("](")
-                        withStyle(SpanStyle(color = link, textDecoration = TextDecoration.Underline)) { append(label) }
+                        val url = s.substringAfter("](").removeSuffix(")")
+                        withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline)))) { append(label) }
+                    }
+                    s.startsWith("http") -> {
+                        val url = s.trimEnd('.', ',', ';', ':')
+                        withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline)))) { append(url) }
+                        append(s.removePrefix(url))
                     }
                 }
                 last = m.range.last + 1
@@ -149,14 +161,15 @@ fun Markdown(text: String, modifier: Modifier = Modifier) {
                             else -> MaterialTheme.typography.titleSmall
                         },
                         fontWeight = FontWeight.SemiBold,
+                        color = Ds.labelPrimary,
                         modifier = Modifier.padding(top = 4.dp),
                     )
-                    is Block.Paragraph -> Text(inline(b.text), style = MaterialTheme.typography.bodyLarge)
+                    is Block.Paragraph -> Text(inline(b.text), style = Body, color = Ds.labelPrimary)
                     is Block.Bullet -> ListRow("•", b.text, b.indent)
                     is Block.Numbered -> ListRow("${b.number}.", b.text, b.indent)
                     is Block.Quote -> Row {
                         Box(Modifier.size(3.dp, 22.dp).background(MaterialTheme.colorScheme.outline))
-                        Text(inline(b.text), Modifier.padding(start = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(inline(b.text), Modifier.padding(start = 10.dp), style = Body, color = Ds.labelSecondary)
                     }
                     is Block.Code -> CodeBlock(b.language, b.code)
                     is Block.Table -> TableBlock(b.rows)
@@ -170,8 +183,8 @@ fun Markdown(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun ListRow(marker: String, text: String, indent: Int) {
     Row(Modifier.padding(start = (indent * 16).dp)) {
-        Text(marker, Modifier.width(22.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
-        Text(inline(text), style = MaterialTheme.typography.bodyLarge)
+        Text(marker, Modifier.width(22.dp), color = Ds.labelTertiary, style = Body)
+        Text(inline(text), style = Body, color = Ds.labelPrimary)
     }
 }
 
@@ -181,12 +194,13 @@ fun CodeBlock(language: String, code: String) {
     var copied by remember(code) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(14.dp)),
+            .background(Ds.layer1, RoundedCornerShape(12.dp))
+            .border(0.5.dp, Ds.borderL2, RoundedCornerShape(12.dp)),
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 language.ifEmpty { "code" }, Modifier.weight(1f),
-                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium, color = Ds.labelCaption,
                 fontFamily = FontFamily.Monospace,
             )
             IconButton(onClick = { clipboard.setText(AnnotatedString(code)); copied = true }) {
@@ -197,7 +211,7 @@ fun CodeBlock(language: String, code: String) {
         Text(
             code,
             Modifier.horizontalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
-            fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp,
+            fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp, color = Ds.labelSecondary,
         )
     }
 }
@@ -208,7 +222,7 @@ private fun TableBlock(rows: List<List<String>>) {
     val cols = rows.maxOf { it.size }
     Column(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(10.dp)).padding(8.dp),
+            .border(0.5.dp, Ds.borderL2, RoundedCornerShape(10.dp)).padding(8.dp),
     ) {
         rows.forEachIndexed { r, row ->
             Row {
@@ -216,7 +230,7 @@ private fun TableBlock(rows: List<List<String>>) {
                     Text(
                         inline(row.getOrElse(c) { "" }), Modifier.width(140.dp).padding(6.dp),
                         fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium, color = Ds.labelPrimary,
                     )
                 }
             }
@@ -233,7 +247,7 @@ fun CopyIcon(modifier: Modifier = Modifier, color: Color) {
         Box(Modifier.size(12.dp).align(Alignment.TopStart).border(1.5.dp, color, shape))
         Box(
             Modifier.size(12.dp).align(Alignment.BottomEnd)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh, shape)
+                .background(Ds.layer1, shape)
                 .border(1.5.dp, color, shape),
         )
     }

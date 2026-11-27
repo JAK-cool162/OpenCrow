@@ -124,7 +124,7 @@ fun FilesScreen(vm: MainViewModel) {
                     items(entries) { e ->
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                .clickable { if (e.isDirectory) dir = e else open = e }
+                                .clickable { if (e.isDirectory) dir = e else if (e.name.endsWith(".html", true) || e.name.endsWith(".htm", true)) vm.openPreview(e.absolutePath) else open = e }
                                 .padding(horizontal = 12.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

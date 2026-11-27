@@ -31,7 +31,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
-enum class Screen { Chat, Settings, Files }
+enum class Screen { Chat, Settings, Files, Preview }
 
 data class PendingApproval(val call: ToolCall, val outsideProject: Boolean, val answer: CompletableDeferred<Boolean>)
 
@@ -85,6 +85,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Time and cost of each turn, keyed by the turn's user-message ordinal (0-based). */
     val turnUsage = mutableStateMapOf<Int, TurnUsage>()
     var appVisible = true
+    /** HTML file shown in the in-app preview, and the screen to return to. */
+    var previewFile by mutableStateOf<File?>(null); private set
+    var previewReturn = Screen.Chat; private set
 
     private var ledger = CostLedger()
     private var agent: Agent? = null
@@ -306,6 +309,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setThinking(level: String) { if (!running) saveSettings(settings.copy(thinking = level), null) }
+
+    /** Opens an HTML file (absolute or relative to the project) in the in-app browser. */
+    fun openPreview(path: String) {
+        val root = workspaceDir ?: return
+        val f = File(path).let { if (it.isAbsolute) it else File(root, path) }
+        if (!f.isFile) { error = "Can't preview $path: file not found."; return }
+        previewReturn = screen
+        previewFile = f
+        screen = Screen.Preview
+    }
 
     fun setModel(id: String) { if (!running) saveSettings(settings.copy(model = id), null) }
 

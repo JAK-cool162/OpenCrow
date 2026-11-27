@@ -6,7 +6,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -102,7 +105,11 @@ private fun OpenCrowTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
     val ds = if (dark) DsDark else DsLight
     CompositionLocalProvider(LocalDs provides ds) {
-        MaterialTheme(colorScheme = scheme(ds, dark), content = content)
+        MaterialTheme(colorScheme = scheme(ds, dark)) {
+        // Root surface: sets the default text color (LocalContentColor) to DSH's primary label,
+        // so text drawn outside a Surface isn't Android's default black.
+        Surface(Modifier.fillMaxSize(), color = ds.bgBase, contentColor = ds.labelPrimary, content = content)
+    }
     }
 }
 
@@ -127,10 +134,11 @@ private fun App(vm: MainViewModel = viewModel()) {
         SetupScreen(vm)
         return
     }
-    BackHandler(enabled = vm.screen != Screen.Chat) { vm.screen = Screen.Chat }
+    BackHandler(enabled = vm.screen != Screen.Chat) { vm.screen = if (vm.screen == Screen.Preview) vm.previewReturn else Screen.Chat }
     when (vm.screen) {
         Screen.Chat -> HomeScreen(vm)
         Screen.Settings -> SettingsScreen(vm)
         Screen.Files -> FilesScreen(vm)
+        Screen.Preview -> PreviewScreen(vm)
     }
 }

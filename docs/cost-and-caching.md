@@ -51,7 +51,7 @@ OpenCrow has its own Kotlin agent (`core/agent`) that follows the same rules:
 | System prompt written once, first, never changed; no dates in it | `Agent.defaultSystemPrompt` |
 | Tool list is one constant literal | `Workspace.DEFINITIONS` |
 | Request JSON built by hand in fixed field order | `RequestBody` |
-| `reasoning_content` resend rule depends only on the message itself | `RequestBody.wireMessage` |
+| Every assistant message is sent back exactly as generated, `reasoning_content` included (DeepSeek concatenates past reasoning when tools are present and caches up to the end of the model's output) | `RequestBody.wireMessage` |
 | Stable session id per project, sent as a header | `ConversationStore.sessionId`, `DeepSeekClient` |
 | An interrupted tool round is fixed by *appending* results | `Agent.repairInterruptedToolRound` |
 | A new session only on "New chat" | `ConversationStore.reset` |
@@ -71,6 +71,17 @@ check that each request contains the previous one unchanged at its start.
   half-price off-peak hours. Each request is priced for its own model and time.
   Unknown models and Chinese public holidays are charged at the higher price, so
   the counter may overestimate but never underestimates. Update the table if DeepSeek changes prices.
+
+## Where the money goes
+
+DeepSeek Flash peak prices per million tokens: cached input $0.006, uncached input $0.30,
+output $1.20 (thinking counts as output). Off-peak is half. With the cache working
+(90%+ hit rate), output dominates: writing a whole file or long thinking costs far more
+than re-reading a long history. Levers: thinking level (High / Low / Off), off-peak hours,
+and edits instead of rewrites.
+
+DSH's trimming and summarising only start near 80% of the context window (~800K tokens on
+a 1M-token model), so they don't affect the cost of normal chats.
 
 ## Not yet done
 

@@ -181,6 +181,8 @@ class Agent(
               also work: /storage/emulated/0 is the phone's shared storage and USB drives appear as
               /storage/<ID> (list_dir /storage to find them). Without that setting those paths are refused.
               Writing outside the project always asks the user first.
+            - Web pages and games: OpenCrow can run HTML files itself. After writing an .html file, tell the user
+              to tap "Preview" on that step (or open it from Files). Don't start a web server for this.
 
             Be direct. When a task is done, say what you changed in a few lines.
         """.trimIndent()

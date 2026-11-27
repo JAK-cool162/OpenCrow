@@ -419,7 +419,7 @@ private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, 
                     if (m !== t.answer && !m.content.isNullOrBlank()) {
                         Text(m.content!!.trim(), Modifier.padding(start = 22.dp, top = 2.dp, bottom = 2.dp), fontSize = 14.sp, lineHeight = 22.sp, color = Ds.labelSecondary)
                     }
-                    m.toolCalls.orEmpty().forEach { ToolRow(it, results[it.id]) }
+                    m.toolCalls.orEmpty().forEach { ToolRow(vm, it, results[it.id]) }
                 }
                 if (live && vm.streamingReasoning.isNotBlank() && vm.streamingText.isEmpty()) ThoughtRow(vm.streamingReasoning, live = true)
             }
@@ -554,7 +554,7 @@ private fun toolInfo(call: ToolCall): Triple<ImageVector, String, String> {
 }
 
 @Composable
-private fun ToolRow(call: ToolCall, result: String?) {
+private fun ToolRow(vm: MainViewModel, call: ToolCall, result: String?) {
     var open by remember { mutableStateOf(false) }
     val (icon, verb, target) = toolInfo(call)
     val failed = result != null && (result.startsWith("Error") || result.contains("declined") || Regex("\\[exit code [1-9]").containsMatchIn(result))
@@ -565,9 +565,16 @@ private fun ToolRow(call: ToolCall, result: String?) {
                 target.lineSequence().firstOrNull().orEmpty(), Modifier.weight(1f).padding(start = 6.dp),
                 fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = Ds.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            val htmlPath = target.takeIf { (call.function.name == "write_file" || call.function.name == "edit_file") && (it.endsWith(".html", true) || it.endsWith(".htm", true)) }
             when {
                 result == null -> Box(Modifier.size(6.dp).background(Ds.accent, CircleShape))
                 failed -> Text("failed", fontSize = 12.sp, color = Ds.error)
+                htmlPath != null -> Text(
+                    "Preview",
+                    Modifier.clip(RoundedCornerShape(999.dp)).background(Ds.accent).clickable { vm.openPreview(htmlPath) }
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                    fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Medium,
+                )
                 else -> Unit
             }
         }
