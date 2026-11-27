@@ -437,6 +437,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         "fetch", "web_fetch" -> "Fetching from the web"
         "view_image", "read_image" -> "Looking at an image"
         "subagent" -> "Working with a subagent"
+        "present" -> "Handing over files"
         "github_api", "github_clone", "github_push" -> "Talking to GitHub"
         "create_plugin" -> "Creating a plugin"
         else -> "Running plugin $name"
@@ -485,6 +486,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         previewFile = f
         screen = Screen.Preview
     }
+
+    /** A previewed page saved a file: let the file list and chat notice it. */
+    fun refreshAfterDownload() { notice = "Saved a download into this project's downloads folder. The agent can use it now." }
 
     fun setModel(id: String) { if (!running) saveSettings(settings.copy(model = id), null) }
 

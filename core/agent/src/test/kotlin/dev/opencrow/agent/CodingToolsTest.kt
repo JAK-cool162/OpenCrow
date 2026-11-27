@@ -128,4 +128,15 @@ class CodingToolsTest {
         assertFalse(old.text, old.isError)
         assertEquals("legacy", File(ws.root, "x.txt").readText())
     }
+
+    @Test fun presentChecksFilesExist() {
+        val ws = Workspace(tmp.newFolder("r"))
+        File(ws.root, "out").mkdirs(); File(ws.root, "out/short.mp4").writeBytes(ByteArray(10))
+        val p = PresentTools(ws)
+        val ok = p.run("present", """{"files":[{"path":"out/short.mp4","description":"The video"}]}""")
+        assertFalse(ok.text, ok.isError)
+        assertTrue(ok.text.contains("out/short.mp4 (10 bytes)"))
+        assertTrue(p.run("present", """{"files":[{"path":"missing.mp4"}]}""").isError)
+        assertTrue(p.isReadOnly("present", kotlinx.serialization.json.buildJsonObject { }))
+    }
 }

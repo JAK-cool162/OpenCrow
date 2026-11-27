@@ -58,7 +58,7 @@ class Agent(
     extraTools: List<ToolProvider> = emptyList(),
     private val compaction: Compaction = Compaction(),
 ) {
-    private val toolbox = Toolbox(listOf(CodingTools(workspace), LegacyWorkspaceTools(workspace)) + extraTools)
+    private val toolbox = Toolbox(listOf(CodingTools(workspace), LegacyWorkspaceTools(workspace), PresentTools(workspace)) + extraTools)
 
     /**
      * The chat's tool declarations. Saved at the chat's first message and reused for every
@@ -265,6 +265,9 @@ class Agent(
               [exit code: N] marker on every result; investigate failures before moving on.
             - web_fetch gets http(s) pages as text, or saves a file with save_to. read_image shows you an image.
             - HTML pages and games run inside OpenCrow: tell the user to tap Preview. Don't start a web server.
+              Files a previewed page downloads land in the project's downloads/ folder (and the phone's Downloads).
+            - present hands finished files (videos, images, documents, apps) to the user as cards they can open,
+              share or save. Use it for deliverables instead of telling the user where to look.
             - subagent hands a self-contained side task to a helper. create_plugin makes a reusable tool for
               later chats (a shell script; it can declare a download step).
             - Phone storage: if the user turned on storage access, absolute paths under /storage work

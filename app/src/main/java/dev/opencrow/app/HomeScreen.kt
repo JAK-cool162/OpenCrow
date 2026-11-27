@@ -109,6 +109,8 @@ import dev.opencrow.cost.DeepSeekPricing
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import java.io.File
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -515,8 +517,26 @@ private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, 
                 MessageActions(answer)
             }
         }
+        // Files the agent handed over with `present`, as cards under the answer.
+        val artifacts = remember(t.steps.size, vm.workspaceDir) { presented(t.steps, vm.workspaceDir) }
+        if (artifacts.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            ArtifactCards(vm, artifacts)
+        }
     }
 }
+
+private fun presented(steps: List<ChatMessage>, root: File?): List<Artifact> = steps.flatMap { m ->
+    m.toolCalls.orEmpty().filter { it.function.name == "present" }.flatMap { call ->
+        val files = runCatching { Json.parseToJsonElement(call.function.arguments).jsonObject["files"]!!.jsonArray }.getOrNull().orEmpty()
+        files.mapNotNull { el ->
+            val o = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val path = o.s("path") ?: return@mapNotNull null
+            val f = File(path).let { if (it.isAbsolute || root == null) it else File(root, path) }
+            Artifact(f, o.s("description"))
+        }
+    }
+}.distinctBy { it.file.path }
 
 @Composable
 private fun UserBubble(text: String) {
@@ -644,6 +664,7 @@ private fun toolInfo(call: ToolCall): Triple<ImageVector, String, String> {
         "bash" -> Triple(Icons.Outlined.Build, "Ran", a?.s("command") ?: "")
         "web_fetch" -> Triple(Icons.Outlined.Search, if (a?.s("save_to") != null) "Downloaded" else "Fetched", a?.s("url") ?: "")
         "read_image" -> Triple(Icons.Outlined.Info, "Viewed", a?.s("file_path") ?: "")
+        "present" -> Triple(Icons.Outlined.Share, "Presented", Regex("\"path\"\\s*:\\s*\"([^\"]+)\"").findAll(call.function.arguments).joinToString(", ") { it.groupValues[1].substringAfterLast('/') })
         "github_api" -> Triple(Icons.Outlined.Share, "GitHub", "${a?.s("method") ?: "GET"} ${a?.s("path").orEmpty()}")
         "github_clone" -> Triple(Icons.Outlined.Share, "Cloned", a?.s("repo") ?: "")
         "github_push" -> Triple(Icons.Outlined.Share, "Pushed to", "${a?.s("repo").orEmpty()}:${a?.s("branch").orEmpty()}")
