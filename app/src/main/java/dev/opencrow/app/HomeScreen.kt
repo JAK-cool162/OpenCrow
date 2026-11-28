@@ -450,20 +450,28 @@ private fun ChatList(vm: MainViewModel, modifier: Modifier) {
     // come back down (or tap the down button).
     var follow by remember { mutableStateOf(true) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // Jump buttons show only for scrolls by your finger (not the chat following the agent),
+    // and fade a moment after the scroll settles.
+    var touching by remember { mutableStateOf(false) }
+    var showJump by remember { mutableStateOf(false) }
     LaunchedEffect(list) {
-        list.interactionSource.interactions.collect { if (it is androidx.compose.foundation.interaction.DragInteraction.Start) follow = false }
+        list.interactionSource.interactions.collect {
+            when (it) {
+                is androidx.compose.foundation.interaction.DragInteraction.Start -> { follow = false; touching = true; showJump = true }
+                is androidx.compose.foundation.interaction.DragInteraction.Stop,
+                is androidx.compose.foundation.interaction.DragInteraction.Cancel -> touching = false
+            }
+        }
+    }
+    LaunchedEffect(touching, list.isScrollInProgress) {
+        if (!touching && !list.isScrollInProgress && showJump) { kotlinx.coroutines.delay(1800); showJump = false }
     }
     LaunchedEffect(list) {
         androidx.compose.runtime.snapshotFlow { list.canScrollForward }.collect { more -> if (!more) follow = true }
     }
     LaunchedEffect(turns.size) { if (turns.isNotEmpty() && follow) list.animateScrollToItem(turns.size - 1, scrollOffset = 100_000) }
     LaunchedEffect(vm.messages.size, vm.streamingText.length / 80, vm.streamingReasoning.length / 120, vm.liveOutput.length / 200, vm.running) {
-        if (turns.isNotEmpty() && follow) list.scrollToItem(turns.size - 1, scrollOffset = 100_000)
-    }
-    // Jump buttons: shown while scrolling and for a moment after.
-    var recentlyScrolled by remember { mutableStateOf(false) }
-    LaunchedEffect(list.isScrollInProgress) {
-        if (list.isScrollInProgress) recentlyScrolled = true else { kotlinx.coroutines.delay(1800); recentlyScrolled = false }
+        if (turns.isNotEmpty() && follow && list.canScrollForward) list.scrollToItem(turns.size - 1, scrollOffset = 100_000)
     }
     if (turns.isEmpty() && !vm.running) {
         EmptyChat(vm, modifier)
@@ -483,10 +491,10 @@ private fun ChatList(vm: MainViewModel, modifier: Modifier) {
             }
         }
         Column(Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            AnimatedVisibility(recentlyScrolled && list.canScrollBackward, enter = fadeIn(tween(150)), exit = fadeOut(tween(250))) {
+            AnimatedVisibility(showJump && list.canScrollBackward, enter = fadeIn(tween(150)), exit = fadeOut(tween(250))) {
                 JumpButton(up = true) { follow = false; scope.launch { list.animateScrollToItem(0) } }
             }
-            AnimatedVisibility(list.canScrollForward && (recentlyScrolled || !follow), enter = fadeIn(tween(150)), exit = fadeOut(tween(250))) {
+            AnimatedVisibility(list.canScrollForward && (showJump || !follow), enter = fadeIn(tween(150)), exit = fadeOut(tween(250))) {
                 JumpButton(up = false) { follow = true; scope.launch { if (turns.isNotEmpty()) list.animateScrollToItem(turns.size - 1, scrollOffset = 100_000) } }
             }
         }
