@@ -664,14 +664,15 @@ private fun LinuxSection(vm: MainViewModel) {
                 }
                 if (vm.gpuEnabled) TextButton(onClick = { vm.testGpu() }) { Text("Test GPU") }
                 vm.gpuStatus?.let { st ->
-                    Text(
-                        st, style = MaterialTheme.typography.bodySmall, maxLines = 12,
+                    androidx.compose.foundation.text.selection.SelectionContainer { Text(
+                        st, style = MaterialTheme.typography.bodySmall, maxLines = 40,
+                        fontFamily = if (st.startsWith("Working") || st.startsWith("Testing")) null else androidx.compose.ui.text.font.FontFamily.Monospace,
                         color = when {
                             st.startsWith("Working") -> MaterialTheme.success
                             st.startsWith("Error") || st.startsWith("Not") -> MaterialTheme.colorScheme.error
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                    )
+                    ) }
                 }
             }
             OutlinedButton(onClick = { vm.removeLinux() }) { Text("Remove Linux") }

@@ -718,15 +718,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 linux.ensureGpu()?.let { return@withContext "Error: $it" }
                 val r = linux.run(
                     File(ctx.cacheDir, "linux-test").apply { mkdirs() }, null,
-                    "apk add -q mesa-dri-gallium mesa-egl mesa-gl mesa-utils >/dev/null 2>&1; " +
-                        "EGL_PLATFORM=surfaceless eglinfo -B -p surfaceless 2>&1 | grep -iE 'renderer|version string|error' | head -8",
+                    "apk add -q mesa-dri-gallium mesa-egl mesa-gl mesa-utils 2>&1 | tail -4; " +
+                        "echo '--- socket'; ls -la /tmp/.virgl_test 2>&1; " +
+                        "echo '--- eglinfo'; EGL_LOG_LEVEL=warning eglinfo 2>&1 | grep -iE 'renderer|vendor str|version str|error|fail|virgl|llvmpipe|not found|unable' | sort -u | head -20; " +
+                        "echo \"exit=${'$'}?\"",
                     600,
                 )
                 val out = r.text.substringBefore("\n[exit code").trim()
+                val log = runCatching { linux.gpuLog.readText().trim().takeLast(600) }.getOrDefault("")
+                val details = out + if (log.isEmpty()) "\n--- server log: (empty)" else "\n--- server log\n$log"
                 when {
-                    out.contains("virgl", true) -> "Working: " + (out.lines().firstOrNull { it.contains("renderer", true) }?.substringAfter(":")?.trim() ?: "virgl")
-                    out.contains("llvmpipe", true) -> "Not connected: Mesa fell back to the CPU (llvmpipe).\n$out"
-                    else -> "Error: ${out.ifBlank { "no output" }}\n" + runCatching { linux.gpuLog.readText().takeLast(500) }.getOrDefault("")
+                    out.lines().any { it.contains("renderer", true) && it.contains("virgl", true) } ->
+                        "Working: " + out.lines().first { it.contains("renderer", true) && it.contains("virgl", true) }.substringAfter(":").trim()
+                    out.contains("llvmpipe", true) -> "Not connected: Mesa fell back to the CPU (llvmpipe).\n$details"
+                    else -> "Error:\n$details"
                 }
             }
         }
