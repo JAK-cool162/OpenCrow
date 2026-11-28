@@ -106,6 +106,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // Declared before init: init opens the last project, which clears the queue.
     /** Messages typed while the agent works: handed over at its next step, or sent when it finishes. */
     val queued = androidx.compose.runtime.mutableStateListOf<String>()
+    /** Queued text handed back to the input box after Stop. */
+    var restoreInput by mutableStateOf<String?>(null)
     private var stoppedByUser = false
 
     var activity by mutableStateOf<String?>(null); private set
@@ -514,13 +516,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun send(text: String) {
         val a = agent ?: return
         val s = store ?: return
-        if ((text.isBlank() && pendingImages.isEmpty() && queued.isEmpty()) || running || addingImages) return
+        if ((text.isBlank() && pendingImages.isEmpty()) || running || addingImages) return
         stoppedByUser = false
-        // Messages still queued from a stopped run go first.
-        if (queued.isNotEmpty()) {
-            val merged = (queued + text.trim()).filter { it.isNotBlank() }.joinToString("\n\n"); queued.clear()
-            return send(merged)
-        }
+
         val model = pickModel(text, pendingImages.isNotEmpty())
         if (ModelIds.isDeepSeek(model) && !hasApiKey) { error = "Add your DeepSeek API key in Settings > Providers."; return }
         ModelIds.provider(model)?.let { p ->
@@ -597,10 +595,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 refreshChatStats()
                 // Anything still queued (sent while the final answer streamed) goes next, unless stopped.
                 agent?.inbox?.clear()
-                if (queued.isNotEmpty() && !stoppedByUser) {
+                if (queued.isNotEmpty()) {
                     val next = queued.joinToString("\n\n"); queued.clear()
-                    send(next)
-                    if (running) return
+                    if (stoppedByUser) restoreInput = next
+                    else { send(next); if (running) return }
                 }
                 AgentService.stop(ctx)
                 if (!appVisible) {

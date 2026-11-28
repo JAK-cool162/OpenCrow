@@ -1,6 +1,10 @@
 package dev.opencrow.app
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.ui.draw.scale
 import androidx.compose.animation.core.spring
@@ -442,24 +446,63 @@ private fun ChatList(vm: MainViewModel, modifier: Modifier) {
     val toolMsgs = remember(vm.messages.size) { vm.messages.filter { it.role == "tool" }.associateBy { it.toolCallId } }
     val results = remember(toolMsgs) { toolMsgs.mapValues { it.value.content.orEmpty() } }
     val toolImages = remember(toolMsgs) { toolMsgs.mapValues { it.value.images.orEmpty() }.filterValues { it.isNotEmpty() } }
-    LaunchedEffect(turns.size, vm.messages.size, vm.streamingText.length / 160, vm.running) {
-        if (turns.isNotEmpty()) list.animateScrollToItem(turns.size - 1, scrollOffset = 100_000)
+    // Follow the newest output while at the bottom; scrolling up yourself pauses it until you
+    // come back down (or tap the down button).
+    var follow by remember { mutableStateOf(true) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { if (it is androidx.compose.foundation.interaction.DragInteraction.Start) follow = false }
+    }
+    LaunchedEffect(list) {
+        androidx.compose.runtime.snapshotFlow { list.canScrollForward }.collect { more -> if (!more) follow = true }
+    }
+    LaunchedEffect(turns.size) { if (turns.isNotEmpty() && follow) list.animateScrollToItem(turns.size - 1, scrollOffset = 100_000) }
+    LaunchedEffect(vm.messages.size, vm.streamingText.length / 80, vm.streamingReasoning.length / 120, vm.liveOutput.length / 200, vm.running) {
+        if (turns.isNotEmpty() && follow) list.scrollToItem(turns.size - 1, scrollOffset = 100_000)
+    }
+    // Jump buttons: shown while scrolling and for a moment after.
+    var recentlyScrolled by remember { mutableStateOf(false) }
+    LaunchedEffect(list.isScrollInProgress) {
+        if (list.isScrollInProgress) recentlyScrolled = true else { kotlinx.coroutines.delay(1800); recentlyScrolled = false }
     }
     if (turns.isEmpty() && !vm.running) {
         EmptyChat(vm, modifier)
         return
     }
-    LazyColumn(
-        modifier.fillMaxWidth(), state = list,
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(28.dp),
-    ) {
-        items(turns, key = { it.ordinal }) { t ->
-            val live = vm.running && t === turns.last()
-            Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = spring(stiffness = Spring.StiffnessMediumLow))) {
-                TurnView(vm, t, results, toolImages, live)
+    Box(modifier.fillMaxWidth()) {
+        LazyColumn(
+            Modifier.fillMaxSize(), state = list,
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(28.dp),
+        ) {
+            items(turns, key = { it.ordinal }) { t ->
+                val live = vm.running && t === turns.last()
+                Box(Modifier.animateItem(fadeInSpec = tween(260), placementSpec = spring(stiffness = Spring.StiffnessMediumLow))) {
+                    TurnView(vm, t, results, toolImages, live)
+                }
             }
         }
+        Column(Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            AnimatedVisibility(recentlyScrolled && list.canScrollBackward, enter = fadeIn(tween(150)), exit = fadeOut(tween(250))) {
+                JumpButton(up = true) { follow = false; scope.launch { list.animateScrollToItem(0) } }
+            }
+            AnimatedVisibility(list.canScrollForward && (recentlyScrolled || !follow), enter = fadeIn(tween(150)), exit = fadeOut(tween(250))) {
+                JumpButton(up = false) { follow = true; scope.launch { if (turns.isNotEmpty()) list.animateScrollToItem(turns.size - 1, scrollOffset = 100_000) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun JumpButton(up: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(38.dp).clip(CircleShape).background(Ds.layer3).border(0.5.dp, Ds.borderL2, CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (up) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+            if (up) "Jump to top" else "Jump to latest", Modifier.size(22.dp), tint = Ds.labelPrimary,
+        )
     }
 }
 
@@ -828,6 +871,10 @@ private fun StatusLine(vm: MainViewModel) {
 @Composable
 private fun Composer(vm: MainViewModel) {
     var input by remember { mutableStateOf("") }
+    // Messages still queued when you pressed Stop come back here instead of being sent later.
+    LaunchedEffect(vm.restoreInput) {
+        vm.restoreInput?.let { back -> input = if (input.isBlank()) back else back + "\n" + input; vm.restoreInput = null }
+    }
     var modelMenu by remember { mutableStateOf(false) }
     val canSend = (input.isNotBlank() || vm.pendingImages.isNotEmpty()) && !vm.running && !vm.addingImages
     // While the agent works, typed text is queued instead (the button turns back into Stop when empty).
