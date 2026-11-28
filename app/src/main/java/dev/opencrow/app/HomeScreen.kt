@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -616,8 +617,11 @@ private fun presented(steps: List<ChatMessage>, root: File?): List<Artifact> = s
 
 @Composable
 private fun UserBubble(text: String, images: List<String> = emptyList()) {
-    val shown = text.substringBefore("\n\n[Attached: ").let { if (it == "(image)" && images.isNotEmpty()) "" else it }
+    val shown = text.substringBefore("\n\n[Attached: ").let { if ((it == "(image)" && images.isNotEmpty()) || it == "(file)") "" else it }
+    val attached = text.substringAfter("\n\n[Attached: ", "").substringBefore("]").split(", ").filter { it.isNotBlank() }
+        .filter { it.substringAfterLast('.').lowercase() !in setOf("jpg", "jpeg", "png", "gif", "webp") }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        attached.forEach { FileChip(it.substringAfterLast('/'), onRemove = null) }
         if (images.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             images.forEach { DataUrlImage(it, Modifier.size(if (images.size == 1) 180.dp else 96.dp).clip(RoundedCornerShape(14.dp))) }
         }
@@ -915,6 +919,21 @@ private fun ModeToggle(vm: MainViewModel) {
     }
 }
 
+/** An attached file: name with a document glyph, and ✕ to remove while it's pending. */
+@Composable
+private fun FileChip(name: String, onRemove: (() -> Unit)?) {
+    Row(
+        Modifier.widthIn(max = 260.dp).clip(RoundedCornerShape(12.dp)).background(Ds.layer3).padding(start = 10.dp, end = if (onRemove != null) 4.dp else 12.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Info, null, Modifier.size(15.dp), tint = Ds.labelTertiary)
+        Text(name, Modifier.padding(start = 6.dp).weight(1f, fill = false), fontSize = 13.sp, color = Ds.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (onRemove != null) Box(Modifier.padding(start = 4.dp).size(22.dp).clip(CircleShape).clickable(onClick = onRemove), contentAlignment = Alignment.Center) {
+            Text("\u2715", fontSize = 11.sp, color = Ds.labelTertiary)
+        }
+    }
+}
+
 @Composable
 private fun Composer(vm: MainViewModel) {
     var input by remember { mutableStateOf("") }
@@ -923,12 +942,16 @@ private fun Composer(vm: MainViewModel) {
         vm.restoreInput?.let { back -> input = if (input.isBlank()) back else back + "\n" + input; vm.restoreInput = null }
     }
     var modelMenu by remember { mutableStateOf(false) }
-    val canSend = (input.isNotBlank() || vm.pendingImages.isNotEmpty()) && !vm.running && !vm.addingImages
+    val canSend = (input.isNotBlank() || vm.pendingImages.isNotEmpty() || vm.pendingFiles.isNotEmpty()) && !vm.running && !vm.addingImages
     // While the agent works, typed text is queued instead (the button turns back into Stop when empty).
     val canQueue = vm.running && input.isNotBlank()
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(4),
     ) { uris -> vm.addImages(uris) }
+    val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris -> vm.addFiles(uris) }
+    var addMenu by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp).animateContentSize(tween(160)).clip(RoundedCornerShape(28.dp)).background(Ds.input)
             .border(0.5.dp, Ds.borderL2, RoundedCornerShape(28.dp)).padding(top = 8.dp),
@@ -948,6 +971,12 @@ private fun Composer(vm: MainViewModel) {
                     }
                 }
             }
+        }
+        if (vm.pendingFiles.isNotEmpty()) Row(
+            Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            vm.pendingFiles.forEach { f -> FileChip(f.name) { vm.removePendingFile(f) } }
         }
         if (vm.pendingImages.isNotEmpty() || vm.addingImages) Row(
             Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -975,13 +1004,26 @@ private fun Composer(vm: MainViewModel) {
             )
         }
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.padding(end = 8.dp).size(34.dp).clip(CircleShape).background(Ds.selector)
-                    .clickable(enabled = !vm.running && vm.pendingImages.size < 4) {
-                        picker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Outlined.Add, "Add images", Modifier.size(18.dp), tint = Ds.labelSecondary) }
+            Box {
+                Box(
+                    Modifier.padding(end = 8.dp).size(34.dp).clip(CircleShape).background(Ds.selector)
+                        .clickable(enabled = !vm.running) { addMenu = true },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Outlined.Add, "Attach", Modifier.size(18.dp), tint = Ds.labelSecondary) }
+                androidx.compose.material3.DropdownMenu(addMenu, { addMenu = false }) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Photos") }, enabled = vm.pendingImages.size < 4,
+                        onClick = {
+                            addMenu = false
+                            picker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                    )
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Files") },
+                        onClick = { addMenu = false; filePicker.launch(arrayOf("*/*")) },
+                    )
+                }
+            }
             Row(
                 Modifier.clip(RoundedCornerShape(999.dp)).background(Ds.selector).clickable(enabled = !vm.running) { modelMenu = true }
                     .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),

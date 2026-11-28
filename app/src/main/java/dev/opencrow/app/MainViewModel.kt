@@ -603,6 +603,52 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removePendingImage(p: PendingImage) { pendingImages.remove(p) }
 
+    /** Any other files: copied into the project's attachments/ folder and named in the message. */
+    val pendingFiles = mutableStateListOf<File>()
+
+    fun addFiles(uris: List<android.net.Uri>) {
+        val root = workspaceDir ?: return
+        if (uris.isEmpty()) return
+        addingImages = true
+        viewModelScope.launch {
+            val failed = mutableListOf<String>()
+            val added = withContext(Dispatchers.IO) {
+                uris.take(10).mapNotNull { uri ->
+                    val name = displayName(uri)
+                    runCatching {
+                        val size = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c -> if (c.moveToFirst()) c.getLong(0) else -1L } ?: -1L
+                        if (size > 200L * 1024 * 1024) error("over 200 MB")
+                        val dir = File(root, "attachments").apply { mkdirs() }
+                        var f = File(dir, name); var n = 1
+                        while (f.exists()) f = File(dir, "${File(name).nameWithoutExtension}-${n++}" + File(name).extension.let { if (it.isEmpty()) "" else ".$it" })
+                        ctx.contentResolver.openInputStream(uri)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
+                        f
+                    }.onFailure { failed += name }.getOrNull()
+                }
+            }
+            pendingFiles += added
+            if (failed.isNotEmpty()) notice = "Couldn't add: ${failed.joinToString()} (files over 200 MB can't be attached)."
+            addingImages = false
+        }
+    }
+
+    fun removePendingFile(f: File) { pendingFiles.remove(f) }
+
+    private fun displayName(uri: android.net.Uri): String {
+        val raw = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+        return raw.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").trim().ifEmpty { "file" }.take(120)
+    }
+
+    /** Talk chats have no tools, so small text files go into the message itself. */
+    private fun inlineText(f: File): String? {
+        val textExt = setOf("txt", "md", "csv", "tsv", "json", "xml", "yaml", "yml", "toml", "ini", "log", "html", "htm", "css", "js", "ts",
+            "kt", "kts", "java", "py", "rb", "go", "rs", "c", "h", "cpp", "hpp", "cs", "swift", "sh", "bat", "sql", "gradle", "properties", "srt")
+        if (f.extension.lowercase() !in textExt || f.length() > 60_000) return null
+        return runCatching { f.readText() }.getOrNull()
+    }
+
     fun queue(text: String) {
         val t = text.trim()
         if (t.isEmpty()) return
@@ -618,7 +664,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun send(text: String) {
         val a = agent ?: return
         val s = store ?: return
-        if ((text.isBlank() && pendingImages.isEmpty()) || running || addingImages) return
+        if ((text.isBlank() && pendingImages.isEmpty() && pendingFiles.isEmpty()) || running || addingImages) return
         stoppedByUser = false
 
         val model = pickModel(text, pendingImages.isNotEmpty())
@@ -634,13 +680,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val images = pendingImages.toList()
         val root = workspaceDir
         // Say where the files are, so the agent can also work with them (edit, put in a page, record...).
-        val note = if (images.isEmpty()) "" else "\n\n[Attached: " + images.joinToString(", ") { root?.let { r -> it.file.relativeTo(r).path } ?: it.file.name } + "]"
-        pendingImages.clear()
+        val files = pendingFiles.toList()
+        val attached = images.map { it.file } + files
+        val note = if (attached.isEmpty()) "" else "\n\n[Attached: " + attached.joinToString(", ") { root?.let { r -> it.relativeTo(r).path } ?: it.name } + "]" +
+            // Talk chats can't open files: include small text files' contents.
+            if (chatMode == "talk") files.joinToString("") { f -> inlineText(f)?.let { "\n\n--- ${f.name} ---\n$it" } ?: "" } else ""
+        pendingImages.clear(); pendingFiles.clear()
         running = true; error = null; notice = null; streamingText = ""; streamingReasoning = ""; activity = "Thinking"
         turnStartedAt = System.currentTimeMillis()
         AgentService.start(ctx, "Working on ${project ?: "your project"}")
         viewModelScope.launch {
-            a.send(text.trim().ifEmpty { "(image)" } + note, images.map { it.dataUrl }) { e -> viewModelScope.launch(Dispatchers.Main) { onEvent(e, s) } }
+            a.send(text.trim().ifEmpty { if (images.isNotEmpty()) "(image)" else "(file)" } + note, images.map { it.dataUrl }) { e -> viewModelScope.launch(Dispatchers.Main) { onEvent(e, s) } }
         }
     }
 
