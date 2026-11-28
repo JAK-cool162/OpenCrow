@@ -50,9 +50,9 @@ class DisplayManager(
         if (running) return null
         stop()
         if (!linux.installed) return "Linux isn't installed (Settings > Misc > Linux environment)"
-        if (listOf("usr/bin/Xvfb", "usr/bin/x11vnc", "usr/bin/openbox").any { !File(linux.rootfs, it).exists() }) {
+        if (listOf("usr/bin/Xvfb", "usr/bin/x11vnc", "usr/bin/openbox", "usr/bin/xterm", "usr/share/fonts/misc").any { !File(linux.rootfs, it).exists() }) {
             onStatus("Installing the screen (about 15 MB, once)…")
-            val r = linux.run(project(), storage(), "apk add -q xvfb x11vnc openbox xterm font-dejavu xsetroot 2>&1 | tail -5", 900)
+            val r = linux.run(project(), storage(), "apk add -q xvfb x11vnc openbox xterm font-dejavu font-misc-misc xsetroot 2>&1 | tail -5", 900)
             if (!File(linux.rootfs, "usr/bin/x11vnc").exists()) { onStatus(null); return "couldn't install the screen: ${r.text.take(300)}" }
         }
         onStatus("Starting the screen…")
@@ -87,6 +87,14 @@ class DisplayManager(
         if (viewerOpen) { touch(); return }
         if (process != null && System.currentTimeMillis() - lastUse > IDLE_MS) stop()
     }
+
+    /** The last lines of the screen session's logs, for the Screen's Logs view. */
+    fun logs(): String = listOf("oc-desktop.log" to "desktop", "oc-launch.log" to "programs", "oc-openbox.log" to "openbox", "oc-vnc.log" to "x11vnc")
+        .mapNotNull { (f, label) ->
+            val text = runCatching { File(linux.rootfs, "tmp/$f").readText() }.getOrNull() ?: return@mapNotNull null
+            val lines = text.lines().filter { it.isNotBlank() && !it.contains("xkbcomp") && !it.startsWith(">") }.takeLast(15)
+            if (lines.isEmpty()) null else "--- $label\n" + lines.joinToString("\n")
+        }.joinToString("\n\n").ifEmpty { "No logs yet." }
 
     /** XFCE's log when it failed to start (it fell back to Openbox), else null. */
     fun desktopProblem(): String? = runCatching {
@@ -142,11 +150,23 @@ class DisplayManager(
         val d = '$'
         // XFCE needs D-Bus (with a machine id) and a runtime dir; if it exits, fall back to Openbox
         // and leave its log where the Screen can show it.
+        val bg = "xsetroot -solid '#2b3038' 2>/dev/null"
         val desktopCmd = if (xfce) {
-            "( dbus-uuidgen --ensure 2>/dev/null; mkdir -p /tmp/runtime-root; chmod 700 /tmp/runtime-root; " +
+            // No compositor (shadows, transparency): without a GPU in the X server it makes everything lag.
+            "( mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml; " +
+                "[ -f /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml ] || printf '%s' " +
+                "'<?xml version=\"1.0\" encoding=\"UTF-8\"?><channel name=\"xfwm4\" version=\"1.0\"><property name=\"general\" type=\"empty\">" +
+                "<property name=\"use_compositing\" type=\"bool\" value=\"false\"/></property></channel>' " +
+                "> /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml; " +
+                "dbus-uuidgen --ensure 2>/dev/null; mkdir -p /tmp/runtime-root; chmod 700 /tmp/runtime-root; " +
                 "export XDG_RUNTIME_DIR=/tmp/runtime-root; dbus-launch --exit-with-session startxfce4 >/tmp/oc-desktop.log 2>&1; " +
                 "echo \"desktop exited (code ${d}?)\" >>/tmp/oc-desktop.log; openbox >>/tmp/oc-openbox.log 2>&1 )"
-        } else "( rm -f /tmp/oc-desktop.log; openbox >/tmp/oc-openbox.log 2>&1 )"
+        } else {
+            // Openbox draws nothing by itself: set a background after it starts and open a terminal,
+            // so the screen isn't an empty black rectangle. Long-press the background for its menu.
+            "( rm -f /tmp/oc-desktop.log; openbox >/tmp/oc-openbox.log 2>&1 & sleep 1.5; $bg; " +
+                "(cd /workspace && xterm -geometry 100x28+30+30 -fa Monospace -fs 11 >>/tmp/oc-launch.log 2>&1 &); wait )"
+        }
         return """
             rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/.oc-launch; mkdir -p /tmp/.X11-unix; mkfifo /tmp/.oc-launch
             Xvfb :1 -screen 0 ${w}x${h}x24 -nolisten tcp -ac >/tmp/oc-xvfb.log 2>&1 &

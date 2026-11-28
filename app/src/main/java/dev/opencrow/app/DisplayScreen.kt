@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -57,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import dev.opencrow.agent.ScreenTools
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -115,6 +118,8 @@ fun DisplayScreen(vm: MainViewModel) {
     var ctrl by remember { mutableStateOf(false) }
     var alt by remember { mutableStateOf(false) }
     var running by remember { mutableStateOf(false) }
+    var logText by remember { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var runText by remember { mutableStateOf("") }
     var last by remember { mutableStateOf(0 to 0) }
 
@@ -132,6 +137,7 @@ fun DisplayScreen(vm: MainViewModel) {
                 vm.displayStatus ?: if (connected) "  ${display.resolution}" else "",
                 Modifier.weight(1f).padding(start = 8.dp), color = Color(0xFF81858C), fontSize = 12.sp, maxLines = 1,
             )
+            ToolbarText("Logs") { scope.launch { logText = withContext(Dispatchers.IO) { display.logs() } } }
             ToolbarText("Run") { running = true }
             ToolbarText("▲") { display.post { it.scroll(last.first, last.second, -3) } }
             ToolbarText("▼") { display.post { it.scroll(last.first, last.second, 3) } }
@@ -212,6 +218,19 @@ fun DisplayScreen(vm: MainViewModel) {
             )
             LaunchedEffect(Unit) { focus.requestFocus() }
         }
+    }
+
+    logText?.let { t ->
+        AlertDialog(
+            onDismissRequest = { logText = null },
+            title = { Text("Screen logs") },
+            text = {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(t, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                }
+            },
+            confirmButton = { TextButton(onClick = { logText = null }) { Text("Close") } },
+        )
     }
 
     if (running) {
