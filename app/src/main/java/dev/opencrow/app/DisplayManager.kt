@@ -64,9 +64,9 @@ class DisplayManager(
         if (running) return null
         stop()
         if (!linux.installed) return "Linux isn't installed (Settings > Misc > Linux environment)"
-        if (listOf("usr/bin/Xvfb", "usr/bin/x11vnc", "usr/bin/openbox", "usr/bin/xterm", "usr/share/fonts/misc").any { !File(linux.rootfs, it).exists() }) {
+        if (listOf("usr/bin/Xvfb", "usr/bin/x11vnc", "usr/bin/openbox", "usr/bin/xterm", "usr/bin/tint2", "usr/share/fonts/misc").any { !File(linux.rootfs, it).exists() }) {
             onStatus("Installing the screen (about 15 MB, once)…")
-            val r = linux.run(project(), storage(), "apk add -q xvfb x11vnc openbox xterm font-dejavu font-misc-misc xsetroot 2>&1 | tail -5", 900)
+            val r = linux.run(project(), storage(), "apk add -q xvfb x11vnc openbox xterm tint2 font-dejavu font-misc-misc xsetroot adwaita-icon-theme hicolor-icon-theme librsvg 2>&1 | tail -5", 900)
             if (!File(linux.rootfs, "usr/bin/x11vnc").exists()) { onStatus(null); return "couldn't install the screen: ${r.text.take(300)}" }
         }
         onStatus("Starting the screen…")
@@ -77,6 +77,7 @@ class DisplayManager(
         thread(isDaemon = true) { runCatching { p.inputStream.copyTo(java.io.OutputStream.nullOutputStream()) } }
         thread(isDaemon = true) { runCatching { p.errorStream.copyTo(java.io.OutputStream.nullOutputStream()) } }
         process = p
+        startedAt = System.currentTimeMillis()
         val deadline = System.currentTimeMillis() + 30_000
         while (System.currentTimeMillis() < deadline && p.isAlive) {
             val c = VncClient(port = PORT)
@@ -93,6 +94,7 @@ class DisplayManager(
     @Synchronized
     override fun stop() {
         fb?.close(); fb = null
+        pixelClient?.close(); pixelClient = null; frameProblem = null
         client?.close(); client = null
         process?.destroy(); process = null
     }
@@ -104,7 +106,8 @@ class DisplayManager(
     }
 
     /** The last lines of the screen session's logs, for the Screen's Logs view. */
-    fun logs(): String = listOf("oc-desktop.log" to "desktop", "oc-launch.log" to "programs", "oc-openbox.log" to "openbox", "oc-vnc.log" to "x11vnc")
+    fun logs(): String = (frameProblem?.let { "--- screen file\n$it\n\n" } ?: "") +
+        listOf("oc-xvfb.log" to "Xvfb", "oc-desktop.log" to "desktop", "oc-launch.log" to "programs", "oc-openbox.log" to "openbox", "oc-vnc.log" to "x11vnc", "oc-vnc2.log" to "x11vnc (fallback)")
         .mapNotNull { (f, label) ->
             val text = runCatching { File(linux.rootfs, "tmp/$f").readText() }.getOrNull() ?: return@mapNotNull null
             val lines = text.lines().filter { it.isNotBlank() && !it.contains("xkbcomp") && !it.startsWith(">") }.takeLast(15)
@@ -134,11 +137,46 @@ class DisplayManager(
     /** The current screen into [reuse] when it fits; null when the screen isn't running. */
     fun readFrame(reuse: IntArray? = null): Triple<Int, Int, IntArray>? {
         val f = fb ?: synchronized(this) {
-            fb ?: File(linux.rootfs, "tmp/.oc-fb/Xvfb_screen0").takeIf { it.exists() && process?.isAlive == true }
-                ?.let { runCatching { dev.opencrow.agent.XvfbFramebuffer(it) }.getOrNull() }?.also { fb = it }
-        } ?: return null
-        val out = reuse?.takeIf { it.size == f.width * f.height } ?: IntArray(f.width * f.height)
-        return runCatching { f.read(out); Triple(f.width, f.height, out) }.getOrNull()
+            fb ?: openFramebuffer()?.also { fb = it }
+        }
+        if (f != null) {
+            val out = reuse?.takeIf { it.size == f.width * f.height } ?: IntArray(f.width * f.height)
+            return runCatching { f.read(out); Triple(f.width, f.height, out) }
+                .onFailure { frameProblem = "reading the screen file failed: ${it.message}" }.getOrNull()
+        }
+        // Fallback: if the screen file can't be used, get pixels from a second x11vnc (slower).
+        if (process?.isAlive == true && System.currentTimeMillis() - startedAt > 4_000) {
+            val c = pixelClient ?: synchronized(this) { pixelClient ?: startPixelFallback() } ?: return null
+            if (!c.connected) return null
+            val (w, h, px) = c.snapshot()
+            return if (w > 0) Triple(w, h, px) else null
+        }
+        return null
+    }
+
+    /** Why the fast screen path isn't working, shown in the Screen while it falls back. */
+    @Volatile var frameProblem: String? = null; private set
+    @Volatile private var pixelClient: VncClient? = null
+    @Volatile private var startedAt = 0L
+
+    private fun openFramebuffer(): dev.opencrow.agent.XvfbFramebuffer? {
+        if (process?.isAlive != true) return null
+        val file = File(linux.rootfs, "tmp/.oc-fb/Xvfb_screen0")
+        if (!file.exists()) { frameProblem = "Xvfb made no screen file (${file.parentFile?.list()?.joinToString().orEmpty()})"; return null }
+        return runCatching { dev.opencrow.agent.XvfbFramebuffer(file) }
+            .onFailure { frameProblem = "can't read the screen file (${file.length()} bytes): ${it.message}" }
+            .getOrNull()?.also { frameProblem = null }
+    }
+
+    private fun startPixelFallback(): VncClient? {
+        if (launch("x11vnc -display :1 -localhost -rfbport ${PORT + 1} -forever -shared -nopw -noshm -noxdamage -quiet >/tmp/oc-vnc2.log 2>&1") != null) return null
+        val until = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < until) {
+            val c = VncClient(port = PORT + 1)
+            if (runCatching { c.connect(2_000) }.isSuccess) { pixelClient = c; return c }
+            Thread.sleep(300)
+        }
+        return null
     }
 
     override fun screenshot(): EncodedImage? {
@@ -183,13 +221,15 @@ class DisplayManager(
                 "'<?xml version=\"1.0\" encoding=\"UTF-8\"?><channel name=\"xfwm4\" version=\"1.0\"><property name=\"general\" type=\"empty\">" +
                 "<property name=\"use_compositing\" type=\"bool\" value=\"false\"/></property></channel>' " +
                 "> /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml; " +
+                "gdk-pixbuf-query-loaders --update-cache 2>/dev/null; gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null; " +
+                "gtk-update-icon-cache -q -f /usr/share/icons/Adwaita 2>/dev/null; " +
                 "dbus-uuidgen --ensure 2>/dev/null; mkdir -p /tmp/runtime-root; chmod 700 /tmp/runtime-root; " +
                 "export XDG_RUNTIME_DIR=/tmp/runtime-root; dbus-launch --exit-with-session startxfce4 >/tmp/oc-desktop.log 2>&1; " +
                 "echo \"desktop exited (code ${d}?)\" >>/tmp/oc-desktop.log; openbox >>/tmp/oc-openbox.log 2>&1 )"
         } else {
             // Openbox draws nothing by itself: set a background after it starts and open a terminal,
             // so the screen isn't an empty black rectangle. Long-press the background for its menu.
-            "( rm -f /tmp/oc-desktop.log; openbox >/tmp/oc-openbox.log 2>&1 & sleep 1.5; $bg; " +
+            "( rm -f /tmp/oc-desktop.log; openbox >/tmp/oc-openbox.log 2>&1 & sleep 1.5; $bg; tint2 >>/tmp/oc-openbox.log 2>&1 & " +
                 "(cd /workspace && xterm -geometry 100x28+30+30 -fa Monospace -fs 11 >>/tmp/oc-launch.log 2>&1 &); wait )"
         }
         return """

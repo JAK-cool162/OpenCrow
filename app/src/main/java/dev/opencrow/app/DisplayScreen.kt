@@ -315,7 +315,8 @@ fun DisplayScreen(vm: MainViewModel) {
                 }
             } else {
                 Text(
-                    error?.let { "Couldn't start the screen: $it" } ?: vm.displayStatus ?: "Starting the screen…",
+                    error?.let { "Couldn't start the screen: $it" } ?: vm.displayStatus
+                        ?: if (connected) "Waiting for the picture…" + (display.frameProblem?.let { "\n($it; trying the slower way)" } ?: "") else "Starting the screen…",
                     Modifier.padding(24.dp), color = if (error != null) Color(0xFFF25A5A) else Color(0xFFADB2B8), fontSize = 14.sp,
                 )
             }

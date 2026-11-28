@@ -182,7 +182,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val r = withContext(Dispatchers.IO) {
                 linux.run(File(ctx.cacheDir, "linux-test").apply { mkdirs() }, null,
-                    "apk add --no-progress xfce4 xfce4-terminal dbus-x11 adwaita-icon-theme font-dejavu 2>&1 | tail -3", 1800)
+                    "apk add --no-progress xfce4 xfce4-terminal dbus-x11 adwaita-icon-theme hicolor-icon-theme librsvg gdk-pixbuf font-dejavu 2>&1 | tail -3", 1800)
             }
             xfceInstalled = display.xfceInstalled
             displayStatus = if (xfceInstalled) null else "XFCE install failed: ${r.text.take(200)}"
