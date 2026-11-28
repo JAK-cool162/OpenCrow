@@ -28,6 +28,8 @@ class DisplayManager(
     @Volatile private var process: Process? = null
     @Volatile var client: VncClient? = null; private set
     @Volatile var lastUse = 0L; private set
+    /** The screen's pixels, read straight from Xvfb's framebuffer file (x11vnc only carries input). */
+    @Volatile private var fb: dev.opencrow.agent.XvfbFramebuffer? = null
     private val input = Executors.newSingleThreadExecutor()
 
     var resolution: String
@@ -78,6 +80,7 @@ class DisplayManager(
 
     @Synchronized
     override fun stop() {
+        fb?.close(); fb = null
         client?.close(); client = null
         process?.destroy(); process = null
     }
@@ -104,6 +107,7 @@ class DisplayManager(
     }.getOrNull()
 
     override fun size(): Pair<Int, Int>? = client?.takeIf { it.connected }?.let { it.width to it.height }
+        ?: readFrame()?.let { it.first to it.second }
 
     override fun launch(command: String): String? {
         start()?.let { return it }
@@ -115,10 +119,19 @@ class DisplayManager(
         return if (t.isAlive) "the screen session isn't reading commands" else null
     }
 
+    /** The current screen into [reuse] when it fits; null when the screen isn't running. */
+    fun readFrame(reuse: IntArray? = null): Triple<Int, Int, IntArray>? {
+        val f = fb ?: synchronized(this) {
+            fb ?: File(linux.rootfs, "tmp/.oc-fb/Xvfb_screen0").takeIf { it.exists() && process?.isAlive == true }
+                ?.let { runCatching { dev.opencrow.agent.XvfbFramebuffer(it) }.getOrNull() }?.also { fb = it }
+        } ?: return null
+        val out = reuse?.takeIf { it.size == f.width * f.height } ?: IntArray(f.width * f.height)
+        return runCatching { f.read(out); Triple(f.width, f.height, out) }.getOrNull()
+    }
+
     override fun screenshot(): EncodedImage? {
         touch()
-        val c = client ?: return null
-        val (w, h, px) = c.snapshot()
+        val (w, h, px) = readFrame() ?: return null
         if (w == 0) return null
         val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
         val out = ByteArrayOutputStream()
@@ -168,13 +181,13 @@ class DisplayManager(
                 "(cd /workspace && xterm -geometry 100x28+30+30 -fa Monospace -fs 11 >>/tmp/oc-launch.log 2>&1 &); wait )"
         }
         return """
-            rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/.oc-launch; mkdir -p /tmp/.X11-unix; mkfifo /tmp/.oc-launch
-            Xvfb :1 -screen 0 ${w}x${h}x24 -nolisten tcp -ac >/tmp/oc-xvfb.log 2>&1 &
+            rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/.oc-launch /tmp/.oc-fb/Xvfb_screen0; mkdir -p /tmp/.X11-unix /tmp/.oc-fb; mkfifo /tmp/.oc-launch
+            Xvfb :1 -screen 0 ${w}x${h}x24 -fbdir /tmp/.oc-fb -noreset -nolisten tcp -ac >/tmp/oc-xvfb.log 2>&1 &
             export DISPLAY=:1
             i=0; while [ ! -e /tmp/.X11-unix/X1 ] && [ ${d}i -lt 100 ]; do sleep 0.1; i=${d}((i+1)); done
             xsetroot -solid '#1e2228' 2>/dev/null
             $desktopCmd &
-            x11vnc -display :1 -localhost -rfbport $PORT -forever -shared -nopw -noshm -noxdamage >/tmp/oc-vnc.log 2>&1 &
+            x11vnc -display :1 -localhost -rfbport $PORT -forever -shared -nopw -nofb >/tmp/oc-vnc.log 2>&1 &
             while true; do if read -r cmd < /tmp/.oc-launch; then (cd /workspace && sh -c "${d}cmd") >>/tmp/oc-launch.log 2>&1 & fi; done
         """.trimIndent()
     }

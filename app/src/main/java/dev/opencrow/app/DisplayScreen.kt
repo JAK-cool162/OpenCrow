@@ -82,19 +82,19 @@ fun DisplayScreen(vm: MainViewModel) {
     var frame by remember { mutableStateOf<ImageBitmap?>(null) }
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(connected) {
+        // Read the screen straight from Xvfb's framebuffer file, ~30 times a second.
         var bmp: Bitmap? = null
-        var seen = -1L
+        var buf: IntArray? = null
         while (true) {
-            val c = display.client
-            if (c != null && c.connected && c.version != seen) {
-                seen = c.version
-                val (w, h, px) = withContext(Dispatchers.Default) { c.snapshot() }
-                if (w > 0) {
-                    if (bmp == null || bmp.width != w || bmp.height != h) { bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); frame = bmp.asImageBitmap() }
-                    bmp.setPixels(px, 0, w, 0, 0, w, h)
-                    tick++
-                }
+            val f = withContext(Dispatchers.Default) { display.readFrame(buf) }
+            if (f != null) {
+                val (w, h, px) = f
+                buf = px
+                if (bmp == null || bmp.width != w || bmp.height != h) { bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); frame = bmp.asImageBitmap() }
+                bmp.setPixels(px, 0, w, 0, 0, w, h)
+                tick++
             }
+            val c = display.client
             if (c != null && !c.connected && connected) { connected = false; error = c.lastError ?: "the screen closed" }
             display.touch()
             delay(33)
