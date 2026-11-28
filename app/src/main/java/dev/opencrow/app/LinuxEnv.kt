@@ -23,6 +23,9 @@ class LinuxEnv(private val ctx: Context) {
     private val proot = File(nativeDir, "libproot.so")
     private val loader = File(nativeDir, "libprootloader.so")
 
+    private val virgl = File(nativeDir, "libvirgl.so")
+    private val prefs = ctx.getSharedPreferences("linux", Context.MODE_PRIVATE)
+
     val installed: Boolean get() = marker.exists() && File(rootfs, "bin/busybox").exists()
     val supported: Boolean get() = proot.exists() && loader.exists()
 
@@ -52,7 +55,44 @@ class LinuxEnv(private val ctx: Context) {
         progress("Installed")
     }
 
-    fun remove() { home.deleteRecursively() }
+    fun remove() { stopGpu(); home.deleteRecursively() }
+
+    // ---------- GPU (virgl) ----------
+    // virgl_test_server runs as an Android program, so it can use the phone's own EGL/GLES driver.
+    // Inside Linux, Mesa's virpipe driver sends OpenGL commands to it over a socket in /tmp.
+
+    /** The APK carries the virgl server (it's built in CI; a build without it just has no GPU option). */
+    val gpuSupported: Boolean get() = virgl.exists()
+
+    var gpuEnabled: Boolean
+        get() = gpuSupported && prefs.getBoolean("gpu", false)
+        set(v) { prefs.edit().putBoolean("gpu", v).apply(); if (!v) stopGpu() }
+
+    val gpuLog = File(home, "gpu.log")
+    private val gpuSocket get() = File(rootfs, "tmp/.virgl_test")
+    private var gpuProcess: Process? = null
+
+    /** Starts the GPU server if it isn't running. Returns null when it's ready, else why not. */
+    @Synchronized
+    fun ensureGpu(): String? {
+        if (gpuProcess?.isAlive == true && gpuSocket.exists()) return null
+        stopGpu()
+        File(rootfs, "tmp").mkdirs(); gpuSocket.delete(); tmp.mkdirs()
+        val p = ProcessBuilder(virgl.path, "--use-egl-surfaceless", "--use-gles", "--socket-path", gpuSocket.path)
+            .redirectErrorStream(true).redirectOutput(gpuLog)
+            .apply { environment()["TMPDIR"] = tmp.path; environment()["LD_LIBRARY_PATH"] = nativeDir.path }
+            .start()
+        gpuProcess = p
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline && p.isAlive && !gpuSocket.exists()) Thread.sleep(50)
+        if (gpuSocket.exists() && p.isAlive) return null
+        val log = runCatching { gpuLog.readText().takeLast(800) }.getOrDefault("")
+        stopGpu()
+        return "the GPU server didn't start" + if (log.isBlank()) "" else ":\n$log"
+    }
+
+    @Synchronized
+    fun stopGpu() { gpuProcess?.destroy(); gpuProcess = null }
 
     fun sizeBytes(): Long = if (!home.exists()) 0 else home.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
@@ -87,6 +127,12 @@ class LinuxEnv(private val ctx: Context) {
             add("/usr/bin/env"); add("-i")
             add("HOME=/root"); add("USER=root"); add("TERM=xterm-256color"); add("LANG=C.UTF-8")
             add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"); add("TMPDIR=/tmp")
+            // GPU: route Mesa's OpenGL to the virgl server. Only when it's actually running,
+            // otherwise programs fall back to Mesa's CPU renderer (llvmpipe) as before.
+            if (gpuEnabled && ensureGpu() == null) {
+                add("GALLIUM_DRIVER=virpipe"); add("LIBGL_ALWAYS_SOFTWARE=1")
+                add("MESA_GL_VERSION_OVERRIDE=4.0"); add("VTEST_SOCKET_NAME=/tmp/.virgl_test")
+            }
             add("/bin/sh"); add("-c"); add(command)
         }
         val env = mapOf(

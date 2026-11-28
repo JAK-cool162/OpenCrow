@@ -276,7 +276,7 @@ class Agent(
          * Written once per chat as its first message. No dates or device state.
          * @param github whether GitHub tools are part of this chat's tool list.
          */
-        fun defaultSystemPrompt(projectName: String, github: Boolean = false, linux: Boolean = false): String = ("""
+        fun defaultSystemPrompt(projectName: String, github: Boolean = false, linux: Boolean = false, gpu: Boolean = false): String = ("""
             You are OpenCrow, a coding agent on the user's Android phone, working in the project "$projectName".
             Paths are relative to the project root.
 
@@ -295,6 +295,8 @@ class Agent(
             - To make a video: build the animation on one <canvas> in an HTML file, call record_html (you get a
               frame back to check it), fix it if needed, then present the video. Do it yourself; don't ask the
               user to record.
+              Frames rendered by a script (e.g. Python in Linux) go into an MP4 with encode_video, the phone's
+              hardware encoder, which is much faster than ffmpeg. Render frames on all CPU cores.
             - subagent hands a self-contained side task to a helper. create_plugin makes a reusable tool for
               later chats (a shell script; it can declare a download step).
             - Phone storage: if the user turned on storage access, absolute paths under /storage work
@@ -313,6 +315,10 @@ class Agent(
             A real Linux environment is installed: the linux tool runs commands in Alpine Linux as root, with the
             project at /workspace. Install what a task needs with apk (ffmpeg, python3, nodejs npm, git, imagemagick,
             ...); packages stay installed. Prefer it over bash for anything beyond simple file commands.
-        """.trimIndent() else ""
+        """.trimIndent() + (if (gpu) "\n" + """
+            OpenGL in Linux runs on the phone's GPU (Mesa's virpipe driver to a virgl server; already set up in the
+            environment). Install mesa-dri-gallium plus mesa-egl or mesa-gl. Render headless with EGL surfaceless
+            (EGL_PLATFORM=surfaceless) or under xvfb-run. If GL fails, retry with GALLIUM_DRIVER=llvmpipe (CPU).
+        """.trimIndent() else "") else ""
     }
 }

@@ -366,6 +366,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             PluginTools(pluginsDir, workspace),
             WebTools(workspace, AndroidImageEncoder, visionAvailable = { canSee(currentModel) }),
             RecordTools(workspace, ::record) { v -> if (canSee(currentModel)) videoFrameForModel(v, ctx.cacheDir) else null },
+            dev.opencrow.agent.EncodeTools(workspace, HwEncoder::encode) { v -> if (canSee(currentModel)) videoFrameForModel(v, ctx.cacheDir) else null },
             if (linux.installed) dev.opencrow.agent.LinuxTools { command, secs, workdir ->
                 linux.run(File(projectsRoot, name), if (storageReady) File("/storage") else null, command, secs, workdir)
             } else null,
@@ -401,7 +402,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             guard = guard,
             approver = approver,
             model = { currentModel },
-            systemPrompt = Agent.defaultSystemPrompt(name, github = github, linux = linux.installed),
+            systemPrompt = Agent.defaultSystemPrompt(name, github = github, linux = linux.installed, gpu = linux.installed && linux.gpuEnabled),
             onUsage = onUsage,
         )
     }
@@ -445,7 +446,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             "run_shell", "bash", "linux" -> settings.autoApproveShell
             "github_clone" -> settings.autoApproveWrites
             "fetch", "web_fetch" -> settings.autoApproveWrites && !outside
-            "record_html" -> settings.autoApproveWrites
+            "record_html", "encode_video" -> settings.autoApproveWrites
             // Changes GitHub or installs code: always ask.
             "github_api", "github_push", "create_plugin" -> false
             // Plugins are shell scripts: same rule as shell commands.
@@ -620,6 +621,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         "present" -> "Handing over files"
         "linux" -> "Running in Linux"
         "record_html" -> "Recording a video"
+        "encode_video" -> "Encoding a video"
         "github_api", "github_clone", "github_push" -> "Talking to GitHub"
         "create_plugin" -> "Creating a plugin"
         else -> if (name.startsWith("mcp__")) "Using ${name.removePrefix("mcp__").substringBefore("__")}" else "Running plugin $name"
@@ -700,6 +702,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { linux.remove() }
             linuxInstalled = false; linuxSize = 0
             project?.let { n -> store?.let { agent = buildAgent(n, it) } }
+        }
+    }
+
+    var gpuEnabled by mutableStateOf(linux.gpuEnabled); private set
+    var gpuStatus by mutableStateOf<String?>(null); private set
+
+    fun setGpu(on: Boolean) { linux.gpuEnabled = on; gpuEnabled = linux.gpuEnabled; gpuStatus = null }
+
+    /** Starts the GPU server and asks Mesa in Linux which renderer it gets. */
+    fun testGpu() {
+        gpuStatus = "Testing… (installs Mesa the first time, about 30 MB)"
+        viewModelScope.launch {
+            gpuStatus = withContext(Dispatchers.IO) {
+                linux.ensureGpu()?.let { return@withContext "Error: $it" }
+                val r = linux.run(
+                    File(ctx.cacheDir, "linux-test").apply { mkdirs() }, null,
+                    "apk add -q mesa-dri-gallium mesa-egl mesa-gl mesa-utils >/dev/null 2>&1; " +
+                        "EGL_PLATFORM=surfaceless eglinfo -B -p surfaceless 2>&1 | grep -iE 'renderer|version string|error' | head -8",
+                    600,
+                )
+                val out = r.text.substringBefore("\n[exit code").trim()
+                when {
+                    out.contains("virgl", true) -> "Working: " + (out.lines().firstOrNull { it.contains("renderer", true) }?.substringAfter(":")?.trim() ?: "virgl")
+                    out.contains("llvmpipe", true) -> "Not connected: Mesa fell back to the CPU (llvmpipe).\n$out"
+                    else -> "Error: ${out.ifBlank { "no output" }}\n" + runCatching { linux.gpuLog.readText().takeLast(500) }.getOrDefault("")
+                }
+            }
         }
     }
 

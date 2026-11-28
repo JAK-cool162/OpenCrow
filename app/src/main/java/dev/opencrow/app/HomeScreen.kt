@@ -694,6 +694,7 @@ private fun toolInfo(call: ToolCall): Triple<ImageVector, String, String> {
         "web_fetch" -> Triple(Icons.Outlined.Search, if (a?.s("save_to") != null) "Downloaded" else "Fetched", a?.s("url") ?: "")
         "read_image" -> Triple(Icons.Outlined.Info, "Viewed", a?.s("file_path") ?: "")
         "record_html" -> Triple(Icons.Outlined.Create, "Recorded", a?.s("file_path") ?: "")
+        "encode_video" -> Triple(Icons.Outlined.Create, "Encoded", a?.s("out") ?: "")
         "present" -> Triple(Icons.Outlined.Share, "Artifact", Regex("\"path\"\\s*:\\s*\"([^\"]+)\"").findAll(call.function.arguments).joinToString(", ") { it.groupValues[1].substringAfterLast('/') })
         "github_api" -> Triple(Icons.Outlined.Share, "GitHub", "${a?.s("method") ?: "GET"} ${a?.s("path").orEmpty()}")
         "github_clone" -> Triple(Icons.Outlined.Share, "Cloned", a?.s("repo") ?: "")

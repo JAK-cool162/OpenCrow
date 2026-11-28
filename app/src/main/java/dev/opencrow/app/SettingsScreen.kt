@@ -651,6 +651,29 @@ private fun LinuxSection(vm: MainViewModel) {
                 "The agent installs what it needs with apk (ffmpeg, python3, nodejs, git…). Packages stay until you remove Linux.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (vm.linux.gpuSupported) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text("GPU acceleration (experimental)", fontWeight = FontWeight.Medium)
+                        Text(
+                            "OpenGL programs in Linux draw on the phone's GPU through virgl instead of the CPU. Applies to new chats.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(vm.gpuEnabled, { vm.setGpu(it) })
+                }
+                if (vm.gpuEnabled) TextButton(onClick = { vm.testGpu() }) { Text("Test GPU") }
+                vm.gpuStatus?.let { st ->
+                    Text(
+                        st, style = MaterialTheme.typography.bodySmall, maxLines = 12,
+                        color = when {
+                            st.startsWith("Working") -> MaterialTheme.success
+                            st.startsWith("Error") || st.startsWith("Not") -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
             OutlinedButton(onClick = { vm.removeLinux() }) { Text("Remove Linux") }
         }
         else -> {

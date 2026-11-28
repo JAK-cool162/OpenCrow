@@ -31,7 +31,22 @@ jobs:
         with:
           cache-read-only: false
 
-      # One Gradle run: core tests plus the debug APK. Plain `test` also compiled the
+      # GPU bridge for the Linux environment (virgl server, built with the NDK). Cached by its
+      # sources; if it fails the app still builds, just without the GPU option.
+      - uses: actions/cache@v4
+        id: virgl-cache
+        with:
+          path: app/src/main/jniLibs/arm64-v8a/libvirgl.so
+          key: virgl-${{ hashFiles('third_party/virgl/**') }}
+
+      - name: Build GPU bridge (virgl)
+        if: steps.virgl-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          pip install --quiet meson==1.12.1 ninja
+          third_party/virgl/build.sh app/src/main/jniLibs/arm64-v8a
+
+            # One Gradle run: core tests plus the debug APK. Plain `test` also compiled the
       # app's unused release variant.
       - name: Test core and build APK
         run: ./gradlew --no-daemon --build-cache :core:cost:test :core:agent:test :app:assembleDebug

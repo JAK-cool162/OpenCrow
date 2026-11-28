@@ -12,3 +12,15 @@ The Linux environment includes, built from source under third_party/:
 - talloc 2.4.3 (Samba, https://talloc.samba.org), GNU LGPL v3 or later.
 At runtime the app downloads Alpine Linux's minimal root filesystem
 (https://alpinelinux.org), whose packages carry their own open-source licenses.
+
+virglrenderer 1.3.0 (https://gitlab.freedesktop.org/virgl/virglrenderer)
+  MIT License. Built by third_party/virgl/build.sh into libvirgl.so (the GPU
+  bridge for the Linux environment).
+
+libepoxy 1.5.10 (https://github.com/anholt/libepoxy)
+  MIT License. Linked statically into libvirgl.so.
+
+Android patches for virglrenderer from termux-packages
+  (packages/virglrenderer-android), under virglrenderer's MIT License. One of
+  them includes S3TC texture decompression code from gl4es (MIT License,
+  third_party/virgl/COPYING-gl4es).
