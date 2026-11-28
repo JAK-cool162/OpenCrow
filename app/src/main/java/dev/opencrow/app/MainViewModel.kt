@@ -378,6 +378,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             dev.opencrow.agent.EncodeTools(workspace, HwEncoder::encode) { v -> if (canSee(currentModel)) videoFrameForModel(v, ctx.cacheDir) else null },
             if (linux.installed) dev.opencrow.agent.LinuxTools { command, secs, workdir ->
                 renderService.ensureStarted()
+                if (linux.gpuEnabled && !linux.glInstalled) runCatching { linux.installGl { } }
                 linux.run(File(projectsRoot, name), if (storageReady) File("/storage") else null, command, secs, workdir)
             } else null,
             mcp.forProject(File(projectsRoot, name)).takeIf { it.isNotEmpty() }?.let { dev.opencrow.agent.McpTools(it) },
@@ -743,6 +744,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         gpuStatus = "Testing…"
         viewModelScope.launch {
             gpuStatus = withContext(Dispatchers.IO) {
+                // The driver lives inside Linux, so removing or reinstalling Linux removes it too.
+                if (!linux.glInstalled) {
+                    withContext(Dispatchers.Main) { gpuStatus = "Installing the GPU driver…" }
+                    runCatching { linux.installGl { msg -> viewModelScope.launch(Dispatchers.Main) { gpuStatus = msg } } }
+                        .exceptionOrNull()?.let { return@withContext "Error: couldn't install the GPU driver: ${it.message}" }
+                }
                 linux.ensureGpu()?.let { return@withContext "Error: $it" }
                 val r = linux.run(
                     File(ctx.cacheDir, "linux-test").apply { mkdirs() }, null,
