@@ -719,18 +719,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val r = linux.run(
                     File(ctx.cacheDir, "linux-test").apply { mkdirs() }, null,
                     "apk add -q mesa-dri-gallium mesa-egl mesa-gl mesa-utils 2>&1 | tail -4; " +
+                        "export XDG_RUNTIME_DIR=/tmp EGL_PLATFORM=surfaceless; " +
                         "echo '--- socket'; ls -la /tmp/.virgl_test 2>&1; " +
-                        "echo '--- eglinfo'; EGL_LOG_LEVEL=warning eglinfo 2>&1 | grep -iE 'renderer|vendor str|version str|error|fail|virgl|llvmpipe|not found|unable' | sort -u | head -20; " +
-                        "echo \"exit=${'$'}?\"",
+                        "echo '--- CPU baseline (llvmpipe)'; GALLIUM_DRIVER=llvmpipe eglinfo -B -p surfaceless 2>&1 | grep -iE 'renderer|error|fail' | head -4; " +
+                        "echo '--- GPU (virpipe)'; EGL_LOG_LEVEL=debug MESA_DEBUG=1 eglinfo -B -p surfaceless 2>&1 | grep -viE '^\\s*$|extensions|^ +[A-Z_a-z]+,' | tail -25",
                     600,
                 )
                 val out = r.text.substringBefore("\n[exit code").trim()
                 val log = runCatching { linux.gpuLog.readText().trim().takeLast(600) }.getOrDefault("")
                 val details = out + if (log.isEmpty()) "\n--- server log: (empty)" else "\n--- server log\n$log"
+                val gpuPart = out.substringAfter("--- GPU (virpipe)", "")
                 when {
-                    out.lines().any { it.contains("renderer", true) && it.contains("virgl", true) } ->
-                        "Working: " + out.lines().first { it.contains("renderer", true) && it.contains("virgl", true) }.substringAfter(":").trim()
-                    out.contains("llvmpipe", true) -> "Not connected: Mesa fell back to the CPU (llvmpipe).\n$details"
+                    gpuPart.lines().any { it.contains("renderer", true) && it.contains("virgl", true) } ->
+                        "Working: " + gpuPart.lines().first { it.contains("renderer", true) && it.contains("virgl", true) }.substringAfter(":").trim()
+                    gpuPart.contains("llvmpipe", true) -> "Not connected: Mesa fell back to the CPU (llvmpipe).\n$details"
                     else -> "Error:\n$details"
                 }
             }
