@@ -61,6 +61,8 @@ class Agent(
     /** Extra tools (GitHub, plugins) offered to chats started from now on. */
     extraTools: List<ToolProvider> = emptyList(),
     private val compaction: Compaction = Compaction(),
+    /** False for talk-only chats: no tools are offered, so requests are smaller and cheaper. */
+    private val toolsEnabled: Boolean = true,
 ) {
     private val toolbox = Toolbox(listOf(CodingTools(workspace), LegacyWorkspaceTools(workspace), PresentTools(workspace)) + extraTools)
 
@@ -70,6 +72,7 @@ class Agent(
      * saved used exactly [Workspace.DEFINITIONS]; they keep that.
      */
     private fun chatTools(): JsonArray {
+        if (!toolsEnabled) return JsonArray(emptyList())
         store.tools()?.let { saved -> return AgentJson.parseToJsonElement(saved).jsonArray }
         val tools = if (store.messages().isEmpty()) toolbox.definitions() else Workspace.DEFINITIONS
         store.saveTools(tools.toString())
@@ -201,7 +204,7 @@ class Agent(
      * Gives this chat the current tool list (for example after an update added tools). The next
      * request misses the cache once, because the tool list is part of the prefix.
      */
-    fun refreshTools() { store.saveTools(toolbox.definitions().toString()) }
+    fun refreshTools() { if (toolsEnabled) store.saveTools(toolbox.definitions().toString()) }
 
     /** Set when the provider said the request was too long; the loop compacts and retries once. */
     private var overflowed = false
@@ -276,6 +279,13 @@ class Agent(
          * Written once per chat as its first message. No dates or device state.
          * @param github whether GitHub tools are part of this chat's tool list.
          */
+        /** Talk-only chats: a plain assistant, no tools. */
+        fun talkSystemPrompt(): String = """
+            You are OpenCrow, a helpful assistant chatting with the user on their Android phone. This chat has no
+            tools: you can't read files, run commands or browse. Answer directly and clearly, in the user's
+            language, with Markdown where it helps. Keep it concise unless asked for detail. No emoji.
+        """.trimIndent()
+
         fun defaultSystemPrompt(projectName: String, github: Boolean = false, linux: Boolean = false, gpu: Boolean = false): String = ("""
             You are OpenCrow, a coding agent on the user's Android phone, working in the project "$projectName".
             Paths are relative to the project root.

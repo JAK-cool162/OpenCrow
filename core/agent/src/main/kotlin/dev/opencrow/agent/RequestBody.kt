@@ -42,7 +42,9 @@ object RequestBody {
             if (i > 0) append(',')
             append(wireMessage(m, keepReasoning = dialect == Dialect.DEEPSEEK))
         }
-        append("],\"tools\":").append(tools.toString())
+        append("]")
+        // Talk-only chats send no tools at all (some providers reject an empty list).
+        if (tools.isNotEmpty()) append(",\"tools\":").append(tools.toString())
         if (maxTokens != null) append(",\"max_tokens\":").append(maxTokens)
         // Thinking controls are DeepSeek's; other providers would reject or ignore them.
         if (dialect == Dialect.DEEPSEEK) when (effort) {

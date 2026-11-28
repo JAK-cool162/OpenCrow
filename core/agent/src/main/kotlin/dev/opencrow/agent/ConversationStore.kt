@@ -11,7 +11,7 @@ import java.util.UUID
  * gives back the same messages, so the next request starts with exactly the bytes
  * DeepSeek already has cached.
  */
-class ConversationStore(private val dir: File) {
+class ConversationStore(val dir: File) {
     private val log = File(dir, "conversation.jsonl")
     private val idFile = File(dir, "session-id")
     private val toolsFile = File(dir, "tools.json")

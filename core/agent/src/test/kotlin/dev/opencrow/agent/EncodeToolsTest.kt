@@ -46,3 +46,12 @@ class EncodeToolsTest {
         assertTrue(tools.run("encode_video", """{"frames":"f","out":"a.mp4"}""").text.contains("boom"))
     }
 }
+
+class TalkModeRequestTest {
+    @org.junit.Test fun talkChatsSendNoToolsField() {
+        val body = RequestBody.build("deepseek-v4-flash", listOf(ChatMessage.user("hi")), kotlinx.serialization.json.JsonArray(emptyList()))
+        org.junit.Assert.assertFalse(body, body.contains("\"tools\""))
+        val withTools = RequestBody.build("deepseek-v4-flash", listOf(ChatMessage.user("hi")), Workspace.DEFINITIONS)
+        org.junit.Assert.assertTrue(withTools.contains("\"tools\":["))
+    }
+}

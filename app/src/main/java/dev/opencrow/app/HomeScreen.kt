@@ -141,6 +141,7 @@ fun HomeScreen(vm: MainViewModel) {
             } else {
                 ChatList(vm, Modifier.weight(1f))
                 StatusLine(vm)
+                if (!vm.running && vm.messages.none { it.role == "user" }) ModeToggle(vm)
                 Composer(vm)
                 StatsRow(vm)
             }
@@ -873,6 +874,29 @@ private fun StatusLine(vm: MainViewModel) {
     ) {
         Icon(Icons.Outlined.Warning, null, Modifier.size(15.dp), tint = if (vm.error != null) Ds.error else Ds.labelTertiary)
         Text(msg, Modifier.padding(start = 8.dp), fontSize = 13.sp, color = if (vm.error != null) Ds.error else Ds.labelTertiary)
+    }
+}
+
+/** On a new chat: Build (the agent can use tools) or Talk (plain chat, cheaper). Fixed after the first message. */
+@Composable
+private fun ModeToggle(vm: MainViewModel) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.clip(RoundedCornerShape(999.dp)).background(Ds.layer1).padding(3.dp)) {
+            listOf("build" to "Build", "talk" to "Talk").forEach { (mode, label) ->
+                val on = vm.chatMode == mode
+                Text(
+                    label,
+                    Modifier.clip(RoundedCornerShape(999.dp)).background(if (on) Ds.layer3 else Color.Transparent)
+                        .clickable { vm.setChatMode(mode) }.padding(horizontal = 14.dp, vertical = 6.dp),
+                    fontSize = 13.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
+                    color = if (on) Ds.labelPrimary else Ds.labelTertiary,
+                )
+            }
+        }
+        Text(
+            if (vm.chatMode == "talk") "Just chat: no tools, cheaper" else "The agent can build, run and use tools",
+            Modifier.padding(start = 10.dp), fontSize = 12.sp, color = Ds.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

@@ -96,6 +96,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val chats = mutableStateListOf<ChatInfo>()
     var chatId by mutableStateOf<String?>(null); private set
     var chatTitle by mutableStateOf<String?>(null); private set
+    /** "build" (the agent can use tools) or "talk" (plain chat, no tools). Fixed once the chat starts. */
+    var chatMode by mutableStateOf("build"); private set
 
     val messages = mutableStateListOf<ChatMessage>()
     var streamingText by mutableStateOf("")
@@ -310,6 +312,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         ctx.getSharedPreferences("ui", 0).edit().putString("lastChat:$name", id).apply()
         val s = ConversationStore(dir)
         store = s
+        if (!File(dir, "mode").exists() && s.messages().none { it.role == "user" }) {
+            File(dir, "mode").writeText(ctx.getSharedPreferences("ui", 0).getString("lastChatMode", "build") ?: "build")
+        }
+        chatMode = chatModeOf(s)
         agent = buildAgent(name, s)
         messages.clear(); messages += s.messages()
         streamingText = ""; streamingReasoning = ""; error = null; notice = null; activity = null
@@ -319,6 +325,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Starts a new chat in the project; the current one is kept in the list. */
+    private fun chatModeOf(s: ConversationStore): String =
+        runCatching { File(s.dir, "mode").readText().trim() }.getOrNull()?.takeIf { it == "talk" } ?: "build"
+
+    /** Switch a new, empty chat between Build and Talk. New chats start in the mode used last. */
+    fun setChatMode(mode: String) {
+        val s = store ?: return
+        val name = project ?: return
+        if (running || messages.any { it.role == "user" }) return
+        File(s.dir, "mode").writeText(mode)
+        ctx.getSharedPreferences("ui", 0).edit().putString("lastChatMode", mode).apply()
+        chatMode = mode
+        agent = buildAgent(name, s)
+    }
+
     fun newChat() {
         queued.clear()
         if (running) return
@@ -404,8 +424,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         subagents = subs
+        val talk = chatModeOf(s) == "talk"
         return Agent(
-            extraTools = base + subs,
+            extraTools = if (talk) emptyList() else base + subs,
             store = s,
             llm = llm,
             workspace = workspace,
@@ -413,8 +434,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             guard = guard,
             approver = approver,
             model = { currentModel },
-            systemPrompt = Agent.defaultSystemPrompt(name, github = github, linux = linux.installed, gpu = linux.installed && linux.gpuEnabled && linux.glInstalled),
+            systemPrompt = if (talk) Agent.talkSystemPrompt()
+                else Agent.defaultSystemPrompt(name, github = github, linux = linux.installed, gpu = linux.installed && linux.gpuEnabled && linux.glInstalled),
             onUsage = onUsage,
+            toolsEnabled = !talk,
         )
     }
 
