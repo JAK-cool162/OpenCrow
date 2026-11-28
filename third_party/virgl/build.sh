@@ -4,8 +4,11 @@
 # commands over a socket to this server, which draws them with the phone's own EGL/GLES driver.
 #
 # Sources: virglrenderer 1.3.0 and libepoxy 1.5.10 (MIT), with Termux's Android patches
-# (MIT, from termux-packages/packages/virglrenderer-android; the ANGLE and Venus ones left out).
-# Output: one static executable, $1/libvirgl.so (named like a library so Android extracts it).
+# (MIT, from termux-packages/packages/virglrenderer-android; the ANGLE ones left out).
+# Venus is on: Alpine's Mesa has no virgl OpenGL driver, but it has Venus (Vulkan over this
+# server, run on the phone's own Vulkan driver) and Zink (OpenGL on Vulkan).
+# Output: static executables named like libraries so Android extracts them:
+#   $1/libvirgl.so (virgl_test_server) and $1/libvirgl_render.so (virgl_render_server, for Venus).
 set -euo pipefail
 OUT="$(realpath -m "${1:?output dir}")"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -37,6 +40,11 @@ ar = '$TC/llvm-ar'
 strip = '$TC/llvm-strip'
 pkg-config = 'pkg-config'
 
+[built-in options]
+# The Android Vulkan patch (0011) is written for Termux and switches on with __TERMUX__.
+c_args = ['-D__TERMUX__']
+cpp_args = ['-D__TERMUX__']
+
 [host_machine]
 system = 'android'
 cpu_family = 'aarch64'
@@ -50,10 +58,21 @@ meson setup "$WORK/epoxy-build" "$WORK/epoxy" --cross-file "$WORK/cross.txt" --p
   --buildtype release --default-library static -Degl=yes -Dglx=no -Dx11=false -Dtests=false -Ddocs=false
 ninja -C "$WORK/epoxy-build" install
 
-meson setup "$WORK/virgl-build" "$WORK/virgl" --cross-file "$WORK/cross.txt" --prefix "$PREFIX" --libdir lib \
-  --buildtype release --default-library static -Dplatforms=egl -Dvenus=false -Dtests=false -Dvideo=false
-ninja -C "$WORK/virgl-build" vtest/virgl_test_server
+virgl() { # venus=true|false, then ninja targets
+  local v=$1; shift
+  rm -rf "$WORK/virgl-build"
+  meson setup "$WORK/virgl-build" "$WORK/virgl" --cross-file "$WORK/cross.txt" --prefix "$PREFIX" --libdir lib \
+    --buildtype release --default-library static -Dplatforms=egl -Dvenus=$v -Dtests=false -Dvideo=false &&
+  ninja -C "$WORK/virgl-build" "$@"
+}
 
 mkdir -p "$OUT"
+# Venus first; if it doesn't build, still ship the plain OpenGL server.
+if virgl true vtest/virgl_test_server server/virgl_render_server; then
+  "$TC/llvm-strip" -o "$OUT/libvirgl_render.so" "$WORK/virgl-build/server/virgl_render_server"
+else
+  echo "::warning::Venus build failed; building virgl without Venus"
+  virgl false vtest/virgl_test_server
+fi
 "$TC/llvm-strip" -o "$OUT/libvirgl.so" "$WORK/virgl-build/vtest/virgl_test_server"
-echo "Built $OUT/libvirgl.so ($(stat -c %s "$OUT/libvirgl.so") bytes)"
+ls -l "$OUT"/libvirgl*.so
