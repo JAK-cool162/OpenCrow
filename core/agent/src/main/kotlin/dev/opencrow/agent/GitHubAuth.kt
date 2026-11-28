@@ -22,7 +22,8 @@ class GitHubAuth(
     data class DeviceCode(val deviceCode: String, val userCode: String, val verificationUri: String, val intervalSec: Int, val expiresInSec: Int)
 
     sealed interface Poll {
-        data class Token(val accessToken: String) : Poll
+        /** [refreshToken] and [expiresInSec] come only with expiring tokens (GitHub Apps). */
+        data class Token(val accessToken: String, val refreshToken: String? = null, val expiresInSec: Int? = null) : Poll
         data object Pending : Poll
         /** GitHub asks to poll less often; wait this many seconds more. */
         data class SlowDown(val addSeconds: Int) : Poll
@@ -48,7 +49,7 @@ class GitHubAuth(
             "$webBase/login/oauth/access_token",
             mapOf("client_id" to clientId, "device_code" to code.deviceCode, "grant_type" to "urn:ietf:params:oauth:grant-type:device_code"),
         )
-        json.str("access_token")?.let { return Poll.Token(it) }
+        json.str("access_token")?.let { return Poll.Token(it, json.str("refresh_token"), json["expires_in"]?.jsonPrimitive?.intOrNull) }
         return when (json.str("error")) {
             "authorization_pending" -> Poll.Pending
             "slow_down" -> Poll.SlowDown(json["interval"]?.jsonPrimitive?.intOrNull?.minus(code.intervalSec)?.coerceAtLeast(5) ?: 5)
@@ -58,6 +59,15 @@ class GitHubAuth(
             else -> Poll.Failed(json.err() ?: "Unexpected answer from GitHub.")
         }
     }
+
+    /**
+     * Swaps a refresh token for a new access token (GitHub App tokens last 8 hours). Returns the
+     * new token, or null if GitHub refuses (then the user signs in again).
+     */
+    fun refresh(refreshToken: String): Poll.Token? = runCatching {
+        val json = post("$webBase/login/oauth/access_token", mapOf("client_id" to clientId, "grant_type" to "refresh_token", "refresh_token" to refreshToken))
+        json.str("access_token")?.let { Poll.Token(it, json.str("refresh_token"), json["expires_in"]?.jsonPrimitive?.intOrNull) }
+    }.getOrNull()
 
     /** The signed-in account's login name, or null if the token doesn't work. */
     fun login(token: String): String? {

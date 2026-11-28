@@ -26,6 +26,8 @@ class GitHubTools(
     private val token: () -> String?,
     private val workspace: Workspace,
     private val apiBase: String = "https://api.github.com",
+    /** GitHub rejected the token (401): the app marks the sign-in as expired. */
+    private val onUnauthorized: () -> Unit = {},
 ) : ToolProvider {
 
     override fun definitions(): List<JsonObject> = DEFS
@@ -172,6 +174,10 @@ class GitHubTools(
             }
             val status = conn.responseCode
             val text = if (status in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else readError(conn)
+            if (status == 401) {
+                onUnauthorized()
+                throw GitHubError("GitHub rejected OpenCrow's sign-in (expired or revoked). Ask the user to sign in to GitHub again in Settings > Misc > GitHub. Don't retry until then.")
+            }
             return status to text
         } finally {
             conn.disconnect()

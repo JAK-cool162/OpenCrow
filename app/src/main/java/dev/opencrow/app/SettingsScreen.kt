@@ -454,12 +454,20 @@ private fun GitHubSection(vm: MainViewModel) {
     val login = vm.githubLogin
     when {
         login != null -> {
+            androidx.compose.runtime.LaunchedEffect(login) { vm.checkGitHub() }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Signed in as $login", fontWeight = FontWeight.Medium)
                     Text("New chats can use workflows, clone and push. Changes on GitHub always ask first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 OutlinedButton(onClick = { vm.signOutGitHub() }) { Text("Sign out") }
+            }
+            if (vm.githubExpired) {
+                Text(
+                    "GitHub no longer accepts this sign-in (it expired or was revoked). Sign in again; chats keep working with the new sign-in.",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                )
+                Button(onClick = { vm.signOutGitHub(); vm.signInGitHub() }) { Text("Sign in again") }
             }
         }
         !vm.githubAvailable -> GitHubSetup(vm)

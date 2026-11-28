@@ -75,6 +75,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
     private val vault = KeyVault(app)
     private val githubVault = KeyVault(app, KeyVault.GITHUB)
+    /** Expiring sign-ins (GitHub Apps) come with a refresh token, kept encrypted like the token. */
+    private val githubRefreshVault = KeyVault(app, "github_refresh")
     private val pluginsDir = File(app.filesDir, "plugins")
     private val settingsStore = SettingsStore(app)
     private val usageLog = UsageLog(File(app.filesDir, "usage.csv"))
@@ -367,7 +369,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         })
         val github = githubVault.get() != null
         val base = listOfNotNull(
-            if (github) GitHubTools({ githubVault.get() }, workspace) else null,
+            if (github) GitHubTools({ githubToken() }, workspace, onUnauthorized = {
+                viewModelScope.launch(Dispatchers.Main) { githubExpired = true }
+            }) else null,
             PluginTools(pluginsDir, workspace),
             WebTools(workspace, AndroidImageEncoder, visionAvailable = { canSee(currentModel) }),
             RecordTools(workspace, ::record) { v -> if (canSee(currentModel)) videoFrameForModel(v, ctx.cacheDir) else null },
@@ -930,7 +934,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 kotlinx.coroutines.delay(interval * 1000L)
                 when (val r = withContext(Dispatchers.IO) { runCatching { auth.poll(code) }.getOrElse { GitHubAuth.Poll.Pending } }) {
                     is GitHubAuth.Poll.Token -> {
-                        githubVault.set(r.accessToken)
+                        saveGitHubToken(r)
+                        githubExpired = false
                         val login = withContext(Dispatchers.IO) { runCatching { auth.login(r.accessToken) }.getOrNull() }
                         githubLogin = login ?: "GitHub account"
                         ctx.getSharedPreferences("ui", 0).edit().putString("githubLogin", githubLogin).apply()
@@ -949,7 +954,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelGitHubSignIn() { signInJob?.cancel(); githubSignIn = GitHubSignIn.Idle }
 
+    /** True when GitHub rejected the saved sign-in; Settings asks to sign in again. */
+    var githubExpired by mutableStateOf(false); private set
+
+    private fun saveGitHubToken(t: GitHubAuth.Poll.Token) {
+        githubVault.set(t.accessToken)
+        githubRefreshVault.set(t.refreshToken)
+        ctx.getSharedPreferences("ui", 0).edit().putLong(
+            "githubExpiresAt", t.expiresInSec?.let { System.currentTimeMillis() + it * 1000L } ?: 0L,
+        ).apply()
+    }
+
+    /** The token for GitHub requests, renewed first when an expiring one is about to run out. */
+    @Synchronized
+    private fun githubToken(): String? {
+        val expiresAt = ctx.getSharedPreferences("ui", 0).getLong("githubExpiresAt", 0L)
+        if (expiresAt > 0 && System.currentTimeMillis() > expiresAt - 5 * 60_000) renewGitHub()
+        return githubVault.get()
+    }
+
+    private fun renewGitHub(): Boolean {
+        val refresh = githubRefreshVault.get() ?: return false
+        val t = GitHubAuth(githubClientId).refresh(refresh) ?: return false
+        saveGitHubToken(t)
+        return true
+    }
+
+    /** Checks the saved sign-in still works (renewing it if it can); run when Settings opens. */
+    fun checkGitHub() {
+        if (githubLogin == null) return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val auth = GitHubAuth(githubClientId)
+                val t = githubToken() ?: return@withContext false
+                auth.login(t) != null || (renewGitHub() && githubVault.get()?.let { auth.login(it) } != null)
+            }
+            githubExpired = !ok
+        }
+    }
+
     fun signOutGitHub() {
+        githubExpired = false
+        githubRefreshVault.set(null)
+        ctx.getSharedPreferences("ui", 0).edit().remove("githubExpiresAt").apply()
         githubVault.set(null)
         githubLogin = null
         ctx.getSharedPreferences("ui", 0).edit().remove("githubLogin").apply()
