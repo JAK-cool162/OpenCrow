@@ -732,13 +732,13 @@ private fun ScreenSection(vm: MainViewModel) {
     Text("Size", style = MaterialTheme.typography.labelLarge)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("1280x720" to "Wide", "1920x1080" to "Full HD", "720x1280" to "Tall").forEach { (r, label) ->
-            androidx.compose.material3.FilterChip(vm.screenResolution == r, { vm.setScreenResolution(r) }, label = { Text(label) })
+            androidx.compose.material3.FilterChip(vm.screenResolution == r, { vm.changeScreenResolution(r) }, label = { Text(label) })
         }
     }
     Text("Desktop", style = MaterialTheme.typography.labelLarge)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        androidx.compose.material3.FilterChip(vm.screenDesktop == "openbox", { vm.setScreenDesktop("openbox") }, label = { Text("Light (Openbox)") })
-        androidx.compose.material3.FilterChip(vm.screenDesktop == "xfce", { if (vm.xfceInstalled) vm.setScreenDesktop("xfce") }, enabled = vm.xfceInstalled, label = { Text("XFCE") })
+        androidx.compose.material3.FilterChip(vm.screenDesktop == "openbox", { vm.changeScreenDesktop("openbox") }, label = { Text("Light (Openbox)") })
+        androidx.compose.material3.FilterChip(vm.screenDesktop == "xfce", { if (vm.xfceInstalled) vm.changeScreenDesktop("xfce") }, enabled = vm.xfceInstalled, label = { Text("XFCE") })
     }
     if (vm.xfceInstalled) {
         TextButton(onClick = { vm.removeXfce() }) { Text("Remove XFCE", color = MaterialTheme.colorScheme.error) }

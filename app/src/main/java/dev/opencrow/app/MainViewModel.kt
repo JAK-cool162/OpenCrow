@@ -172,8 +172,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setScreenResolution(r: String) { display.resolution = r; screenResolution = r }
-    fun setScreenDesktop(d: String) { display.desktop = d; screenDesktop = display.desktop }
+    fun changeScreenResolution(r: String) { display.resolution = r; screenResolution = r }
+    fun changeScreenDesktop(d: String) { display.desktop = d; screenDesktop = display.desktop }
 
     /** XFCE is a full desktop (~200 MB); only the user installs it, from Settings. */
     fun installXfce() {
@@ -186,7 +186,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             xfceInstalled = display.xfceInstalled
             displayStatus = if (xfceInstalled) null else "XFCE install failed: ${r.text.take(200)}"
-            if (xfceInstalled) setScreenDesktop("xfce")
+            if (xfceInstalled) changeScreenDesktop("xfce")
         }
     }
 
@@ -197,7 +197,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 linux.run(File(ctx.cacheDir, "linux-test").apply { mkdirs() }, null, "apk del -q xfce4 xfce4-terminal 2>&1 | tail -2", 600)
             }
             xfceInstalled = display.xfceInstalled
-            setScreenDesktop("openbox")
+            changeScreenDesktop("openbox")
         }
     }
 
@@ -381,7 +381,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { File(s.dir, "mode").readText().trim() }.getOrNull()?.takeIf { it == "talk" } ?: "build"
 
     /** Switch a new, empty chat between Build and Talk. New chats start in the mode used last. */
-    fun setChatMode(mode: String) {
+    fun chooseChatMode(mode: String) {
         val s = store ?: return
         val name = project ?: return
         if (running || messages.any { it.role == "user" }) return

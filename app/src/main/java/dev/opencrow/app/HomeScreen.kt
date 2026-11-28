@@ -902,7 +902,7 @@ private fun ModeToggle(vm: MainViewModel) {
                 Text(
                     label,
                     Modifier.clip(RoundedCornerShape(999.dp)).background(if (on) Ds.layer3 else Color.Transparent)
-                        .clickable { vm.setChatMode(mode) }.padding(horizontal = 14.dp, vertical = 6.dp),
+                        .clickable { vm.chooseChatMode(mode) }.padding(horizontal = 14.dp, vertical = 6.dp),
                     fontSize = 13.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
                     color = if (on) Ds.labelPrimary else Ds.labelTertiary,
                 )
