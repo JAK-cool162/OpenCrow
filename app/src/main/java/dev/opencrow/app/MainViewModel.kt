@@ -103,6 +103,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var liveOutput by mutableStateOf("")
     var streamingReasoning by mutableStateOf("")
     var running by mutableStateOf(false); private set
+    // Declared before init: init opens the last project, which clears the queue.
+    /** Messages typed while the agent works: handed over at its next step, or sent when it finishes. */
+    val queued = androidx.compose.runtime.mutableStateListOf<String>()
+    private var stoppedByUser = false
+
     var activity by mutableStateOf<String?>(null); private set
     var error by mutableStateOf<String?>(null)
     var notice by mutableStateOf<String?>(null)
@@ -488,10 +493,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removePendingImage(p: PendingImage) { pendingImages.remove(p) }
-
-    /** Messages typed while the agent works: handed over at its next step, or sent when it finishes. */
-    val queued = androidx.compose.runtime.mutableStateListOf<String>()
-    private var stoppedByUser = false
 
     fun queue(text: String) {
         val t = text.trim()
