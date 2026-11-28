@@ -126,6 +126,69 @@ private fun recordScript(seconds: Int, fps: Int) = """
 })();
 """.trimIndent()
 
+/** The WebView that plays and records [req]'s page (used on screen and in the background preview). */
+@SuppressLint("SetJavaScriptEnabled")
+fun recorderWebView(ctx: android.content.Context, req: RecordRequest, vm: MainViewModel): WebView = WebView(ctx).apply {
+    keepScreenOn = true
+    settings.javaScriptEnabled = true
+    settings.domStorageEnabled = true
+    settings.allowFileAccess = true
+    @Suppress("DEPRECATION")
+    settings.allowFileAccessFromFileURLs = true
+    settings.mediaPlaybackRequiresUserGesture = false
+    webChromeClient = WebChromeClient()
+    addJavascriptInterface(RecBridge(req, vm), "OpenCrowRec")
+    webViewClient = object : WebViewClient() {
+        var started = false
+        override fun onPageFinished(view: WebView, url: String?) {
+            if (started) return
+            started = true
+            // Give the page a moment to size its canvas and start animating.
+            view.postDelayed({ view.evaluateJavascript(recordScript(req.seconds, req.fps), null) }, 1_000)
+        }
+    }
+    val html = runCatching { req.html.readText() }.getOrDefault("")
+    loadDataWithBaseURL("file://${req.html.parentFile?.absolutePath}/", withAudioHook(html), "text/html", "utf-8", null)
+}
+
+/**
+ * Records while OpenCrow is in the background: a small floating preview in the corner (needs
+ * "Display over other apps"). The page lays out at full screen size and is shown scaled down,
+ * so it renders exactly as it would on screen; touches outside the preview go to other apps.
+ * Returns a function that removes the preview.
+ */
+object BackgroundRecorder {
+    fun show(ctx: android.content.Context, req: RecordRequest, vm: MainViewModel): () -> Unit {
+        val wm = ctx.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+        val dm = ctx.resources.displayMetrics
+        val fullW = minOf(dm.widthPixels, dm.heightPixels); val fullH = maxOf(dm.widthPixels, dm.heightPixels)
+        val scale = 0.22f
+        val web = recorderWebView(ctx, req, vm).apply {
+            pivotX = 0f; pivotY = 0f; scaleX = scale; scaleY = scale
+        }
+        val frame = android.widget.FrameLayout(ctx).apply {
+            clipChildren = true
+            setBackgroundColor(android.graphics.Color.BLACK)
+            addView(web, android.widget.FrameLayout.LayoutParams(fullW, fullH))
+        }
+        val params = android.view.WindowManager.LayoutParams(
+            (fullW * scale).toInt(), (fullH * scale).toInt(),
+            android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            android.graphics.PixelFormat.OPAQUE,
+        ).apply {
+            gravity = android.view.Gravity.TOP or android.view.Gravity.END
+            x = (16 * dm.density).toInt(); y = (96 * dm.density).toInt()
+        }
+        wm.addView(frame, params)
+        return {
+            runCatching { wm.removeView(frame) }
+            runCatching { web.destroy() }
+        }
+    }
+}
+
 /** Full-screen recording window: the page plays for the requested seconds while it is recorded. */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -149,30 +212,7 @@ fun RecordOverlay(vm: MainViewModel, req: RecordRequest) {
             }
             Box(Modifier.weight(1f).aspectRatio(9f / 16f, matchHeightConstraintsFirst = true).clip(RoundedCornerShape(12.dp))) {
                 AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            keepScreenOn = true
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.allowFileAccess = true
-                            @Suppress("DEPRECATION")
-                            settings.allowFileAccessFromFileURLs = true
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            webChromeClient = WebChromeClient()
-                            addJavascriptInterface(RecBridge(req, vm), "OpenCrowRec")
-                            webViewClient = object : WebViewClient() {
-                                var started = false
-                                override fun onPageFinished(view: WebView, url: String?) {
-                                    if (started) return
-                                    started = true
-                                    // Give the page a moment to size its canvas and start animating.
-                                    view.postDelayed({ view.evaluateJavascript(recordScript(req.seconds, req.fps), null) }, 1_000)
-                                }
-                            }
-                            val html = runCatching { req.html.readText() }.getOrDefault("")
-                            loadDataWithBaseURL("file://${req.html.parentFile?.absolutePath}/", withAudioHook(html), "text/html", "utf-8", null)
-                        }
-                    },
+                    factory = { ctx -> recorderWebView(ctx, req, vm) },
                     onRelease = { it.destroy() },
                     modifier = Modifier.fillMaxSize(),
                 )

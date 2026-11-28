@@ -421,10 +421,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Runs on the agent's worker thread: shows the recording window and waits for the video. */
     private fun record(html: File, out: File, seconds: Int, fps: Int): dev.opencrow.agent.RecordResult = kotlinx.coroutines.runBlocking {
         val req = RecordRequest(html, out, seconds, fps)
-        withContext(Dispatchers.Main) { recording = req; activity = "Recording ${html.name}" }
+        // In the background, record in a small floating preview when allowed; otherwise on screen.
+        var removePreview: (() -> Unit)? = null
+        withContext(Dispatchers.Main) {
+            activity = "Recording ${html.name}"
+            if (!appVisible && android.provider.Settings.canDrawOverlays(ctx)) {
+                removePreview = runCatching { BackgroundRecorder.show(ctx, req, this@MainViewModel) }.getOrNull()
+            }
+            if (removePreview == null) recording = req
+        }
         val r = kotlinx.coroutines.withTimeoutOrNull((seconds + 60) * 1000L) { req.result.await() }
-            ?: dev.opencrow.agent.RecordResult(null, null, 0, 0, "timed out; OpenCrow has to stay open on screen while it records")
-        withContext(Dispatchers.Main) { if (recording === req) recording = null }
+            ?: dev.opencrow.agent.RecordResult(null, null, 0, 0,
+                "timed out; OpenCrow has to be open on screen while it records (or allow 'Record in the background' in Settings)")
+        withContext(Dispatchers.Main) { removePreview?.invoke(); if (recording === req) recording = null }
         r
     }
 

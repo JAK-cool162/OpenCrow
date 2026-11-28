@@ -19,6 +19,7 @@ enum class Perm(val title: String, val why: String, val required: Boolean) {
     Notifications("Notifications", "Shows progress while the agent works in the background.", false),
     Install("Install updates", "Lets OpenCrow update itself. Your key and chats are kept.", false),
     Battery("Run in background", "Stops the phone from cutting the connection mid-task.", false),
+    Overlay("Record in the background", "Lets the agent record videos while you use other apps (a small preview in the corner).", false),
 }
 
 object Permissions {
@@ -29,6 +30,7 @@ object Permissions {
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         Perm.Install -> ctx.packageManager.canRequestPackageInstalls()
         Perm.Battery -> (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(ctx.packageName)
+        Perm.Overlay -> Settings.canDrawOverlays(ctx)
     }
 
     /** Opens the system screen or dialog that grants [p]. Status is re-read when the app resumes. */
@@ -50,6 +52,7 @@ object Permissions {
                 }
                 Perm.Install -> activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkg))
                 Perm.Battery -> activity.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg))
+                Perm.Overlay -> activity.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg))
             }
         }.onFailure {
             activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg))

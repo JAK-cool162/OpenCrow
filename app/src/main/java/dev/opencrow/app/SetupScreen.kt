@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -178,5 +179,6 @@ fun PermIcon(p: Perm) {
         Perm.Notifications -> Icon(Icons.Filled.Notifications, null)
         Perm.Install -> Icon(Icons.Filled.Refresh, null)
         Perm.Battery -> BatteryGlyph(MaterialTheme.colorScheme.onSurface)
+        Perm.Overlay -> Icon(Icons.Filled.PlayArrow, null)
     }
 }
