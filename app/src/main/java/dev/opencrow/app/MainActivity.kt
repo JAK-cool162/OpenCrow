@@ -177,6 +177,7 @@ private fun App(vm: MainViewModel) {
             Screen.Files -> FilesScreen(vm)
             Screen.Preview -> PreviewScreen(vm)
             Screen.Usage -> UsageScreen(vm)
+            Screen.Display -> DisplayScreen(vm)
         }
     }
 }

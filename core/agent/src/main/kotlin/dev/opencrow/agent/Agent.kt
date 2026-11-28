@@ -333,6 +333,9 @@ class Agent(
             shader renders off-screen faster than real time, and --uniforms U.jsonl drives uniforms per frame
             from Python (e.g. joint positions; draw shapes as distance fields): prefer it for anything
             animated. render records a page in real time and needs OpenCrow on screen.
+            GUI programs: the screen tool runs a virtual screen (Openbox) the user can watch in OpenCrow's Screen
+            mode. Start windowed programs with screen launch (not the linux tool, which ends them when it returns),
+            then screenshot, click and type to use or test them. Don't install desktop environments.
         """.trimIndent() + (if (gpu) "\n" + """
             GPU mode is on: OpenGL from any Linux program (up to 4.3 core, GLES 3) runs on the phone's GPU through
             OpenCrow's virgl driver; the environment is already set up. Render headless with EGL surfaceless

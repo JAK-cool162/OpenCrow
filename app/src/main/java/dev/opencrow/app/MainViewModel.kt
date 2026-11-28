@@ -39,7 +39,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
-enum class Screen { Chat, Settings, Files, Preview, Usage }
+enum class Screen { Chat, Settings, Files, Preview, Usage, Display }
 
 data class PendingApproval(val call: ToolCall, val outsideProject: Boolean, val answer: CompletableDeferred<Boolean>)
 
@@ -150,6 +150,56 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init { linux.pluginsDir = pluginsDir }
 
     private val renderService = RenderService(linux, { storageReady }, { listOf(projectsRoot, ctx.cacheDir) }) { h, o, secs, fps -> record(h, o, secs, fps) }
+
+    // ---------- the Linux virtual screen ----------
+    /** "Installing the screen…" etc. while it starts, else null. */
+    var displayStatus by mutableStateOf<String?>(null); private set
+    val display = DisplayManager(app, linux, { File(projectsRoot, project ?: "scratch").apply { mkdirs() } }, { if (storageReady) File("/storage") else null }) { s ->
+        viewModelScope.launch(Dispatchers.Main) { displayStatus = s }
+    }
+    var xfceInstalled by mutableStateOf(display.xfceInstalled); private set
+    var screenResolution by mutableStateOf(display.resolution); private set
+    var screenDesktop by mutableStateOf(display.desktop); private set
+
+    init {
+        // The screen only runs while someone uses it: stop it after 10 idle minutes.
+        viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(60_000)
+                val inUse = screen == Screen.Display || running
+                withContext(Dispatchers.IO) { display.stopIfIdle(inUse) }
+            }
+        }
+    }
+
+    fun setScreenResolution(r: String) { display.resolution = r; screenResolution = r }
+    fun setScreenDesktop(d: String) { display.desktop = d; screenDesktop = display.desktop }
+
+    /** XFCE is a full desktop (~200 MB); only the user installs it, from Settings. */
+    fun installXfce() {
+        if (!linux.installed) return
+        displayStatus = "Installing XFCE (about 200 MB)…"
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                linux.run(File(ctx.cacheDir, "linux-test").apply { mkdirs() }, null,
+                    "apk add --no-progress xfce4 xfce4-terminal dbus-x11 adwaita-icon-theme font-dejavu 2>&1 | tail -3", 1800)
+            }
+            xfceInstalled = display.xfceInstalled
+            displayStatus = if (xfceInstalled) null else "XFCE install failed: ${r.text.take(200)}"
+            if (xfceInstalled) setScreenDesktop("xfce")
+        }
+    }
+
+    fun removeXfce() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                display.stop()
+                linux.run(File(ctx.cacheDir, "linux-test").apply { mkdirs() }, null, "apk del -q xfce4 xfce4-terminal 2>&1 | tail -2", 600)
+            }
+            xfceInstalled = display.xfceInstalled
+            setScreenDesktop("openbox")
+        }
+    }
 
     // ---------- MCP servers ----------
     private val mcpStore = McpStore(app)
@@ -406,11 +456,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             RecordTools(workspace, ::record) { v -> if (canSee(currentModel)) videoFrameForModel(v, ctx.cacheDir) else null },
             dev.opencrow.agent.EncodeTools(workspace, HwEncoder::encode) { v -> if (canSee(currentModel)) videoFrameForModel(v, ctx.cacheDir) else null },
             if (linux.installed) dev.opencrow.agent.LinuxTools { command, secs, workdir ->
+                // A full desktop is the user's call (Settings), not the agent's.
+                if (Regex("""\bapk\s+(add|install)\b[^;&|\n]*\bxfce4""").containsMatchIn(command)) {
+                    return@LinuxTools dev.opencrow.agent.ToolResult("Error: XFCE is only installed by the user, in Settings > Misc > Screen. Use the screen as it is (Openbox), or ask the user.", true)
+                }
                 renderService.ensureStarted()
                 if (linux.gpuEnabled && !linux.glInstalled) runCatching { linux.installGl { } }
                 linux.run(File(projectsRoot, name), if (storageReady) File("/storage") else null, command, secs, workdir)
             } else null,
             mcp.forProject(File(projectsRoot, name)).takeIf { it.isNotEmpty() }?.let { dev.opencrow.agent.McpTools(it) },
+            if (linux.installed) dev.opencrow.agent.ScreenTools(display) else null,
         )
         val deepseek = DeepSeekClient(apiKey = { vault.get().orEmpty() }, baseUrl = AppSettings.BASE_URL, effort = { settings.thinking })
         val llm = dev.opencrow.agent.RoutingLlmClient(deepseek) { id -> providerClient(id) }
@@ -671,6 +726,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         "linux" -> "Running in Linux"
         "record_html" -> "Recording a video"
         "encode_video" -> "Encoding a video"
+        "screen" -> "Using the screen"
         "github_api", "github_clone", "github_push" -> "Talking to GitHub"
         "create_plugin" -> "Creating a plugin"
         else -> if (name.startsWith("mcp__")) "Using ${name.removePrefix("mcp__").substringBefore("__")}" else "Running plugin $name"

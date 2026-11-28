@@ -387,6 +387,7 @@ private fun MiscTab(vm: MainViewModel) {
         ToggleRow("Shell commands", "Run without asking.", s.autoApproveShell) { vm.saveSettings(s.copy(autoApproveShell = it), null) }
     }
     Section("Linux environment") { LinuxSection(vm) }
+    if (vm.linuxInstalled) Section("Screen") { ScreenSection(vm) }
     Section("Storage and USB drives") {
         val granted = vm.perms[Perm.Storage] == true
         ToggleRow(
@@ -715,6 +716,40 @@ private fun LinuxSection(vm: MainViewModel) {
             Button(onClick = { vm.installLinux() }) { Text("Install Linux (4 MB)") }
         }
     }
+}
+
+/**
+ * The Linux virtual screen: opened from here or the chat's top bar, started only when used.
+ * XFCE (a full desktop) is installed only from here, by the user.
+ */
+@Composable
+private fun ScreenSection(vm: MainViewModel) {
+    Text(
+        "A virtual screen for GUI programs (games, apps, browsers). It starts only when you open it or the agent uses it, and stops after 10 idle minutes.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Button(onClick = { vm.screen = Screen.Display }) { Text("Open screen") }
+    Text("Size", style = MaterialTheme.typography.labelLarge)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("1280x720" to "Wide", "1920x1080" to "Full HD", "720x1280" to "Tall").forEach { (r, label) ->
+            androidx.compose.material3.FilterChip(vm.screenResolution == r, { vm.setScreenResolution(r) }, label = { Text(label) })
+        }
+    }
+    Text("Desktop", style = MaterialTheme.typography.labelLarge)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.material3.FilterChip(vm.screenDesktop == "openbox", { vm.setScreenDesktop("openbox") }, label = { Text("Light (Openbox)") })
+        androidx.compose.material3.FilterChip(vm.screenDesktop == "xfce", { if (vm.xfceInstalled) vm.setScreenDesktop("xfce") }, enabled = vm.xfceInstalled, label = { Text("XFCE") })
+    }
+    if (vm.xfceInstalled) {
+        TextButton(onClick = { vm.removeXfce() }) { Text("Remove XFCE", color = MaterialTheme.colorScheme.error) }
+    } else {
+        Text(
+            "XFCE is a full desktop with a taskbar, menus and a file manager. It takes about 200 MB, so only you can install it.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(onClick = { vm.installXfce() }, enabled = vm.displayStatus == null) { Text("Install XFCE (200 MB)") }
+    }
+    vm.displayStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
 }
 
 /** "What's new": one entry per build newer than the installed one, newest first. */

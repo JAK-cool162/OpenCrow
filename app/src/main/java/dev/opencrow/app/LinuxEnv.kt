@@ -160,6 +160,8 @@ class LinuxEnv(private val ctx: Context) {
             add("/usr/bin/env"); add("-i")
             add("HOME=/root"); add("USER=root"); add("TERM=xterm-256color"); add("LANG=C.UTF-8")
             add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"); add("TMPDIR=/tmp")
+            // The virtual screen (when running) is display :1.
+            add("DISPLAY=:1")
             // Lets the `opencrow` command tell the app which project /workspace is.
             add("OPENCROW_PROJECT=${project.canonicalPath}")
             // GPU mode: OpenGL from Linux programs goes through OpenCrow's Mesa (virgl driver) to the

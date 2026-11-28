@@ -19,10 +19,10 @@ class VncClientTest {
     @Test fun seesTheScreenAndMovesTheMouse() {
         assumeTrue(File("/usr/bin/Xvfb").exists() && File("/usr/bin/x11vnc").exists() && File("/usr/bin/xdotool").exists())
         val display = ":77"; val port = 5977
+        File("/tmp/.X77-lock").delete(); File("/tmp/.X11-unix/X77").delete()
         sh("Xvfb", display, "-screen", "0", "320x200x24", "-nolisten", "tcp")
         Thread.sleep(800)
         sh("x11vnc", "-display", display, "-localhost", "-listen", "127.0.0.1", "-noipv6", "-rfbport", "$port", "-forever", "-shared", "-nopw", "-quiet")
-        ProcessBuilder("xsetroot", "-solid", "#ff8000").apply { environment()["DISPLAY"] = display }.start().waitFor()
         var c = VncClient(port = port)
         val t0 = System.currentTimeMillis()
         while (true) {
@@ -32,6 +32,8 @@ class VncClientTest {
             }
         }
         assertEquals(320, c.width); assertEquals(200, c.height)
+        ProcessBuilder("xsetroot", "-solid", "#ff8000").apply { environment()["DISPLAY"] = display }.start().waitFor()
+
         val deadline = System.currentTimeMillis() + 5000
         while (System.currentTimeMillis() < deadline && c.snapshot().third[100 * 320 + 100] != 0xffff8000.toInt()) Thread.sleep(100)
         assertEquals("orange root window", Integer.toHexString(0xffff8000.toInt()), Integer.toHexString(c.snapshot().third[100 * 320 + 100]))

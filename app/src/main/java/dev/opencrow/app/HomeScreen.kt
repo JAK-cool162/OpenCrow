@@ -165,12 +165,27 @@ private fun TopBar(vm: MainViewModel, onMenu: () -> Unit, onNewChat: () -> Unit)
             vm.project?.let { Text(it, fontSize = 12.sp, color = Ds.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (vm.project != null) {
+            if (vm.linuxInstalled) IconButton(onClick = { vm.screen = Screen.Display }) { MonitorGlyph(Ds.labelPrimary) }
             IconButton(onClick = { vm.screen = Screen.Files }) { Icon(Icons.AutoMirrored.Outlined.List, "Files", tint = Ds.labelPrimary) }
             val canNew = !vm.running && vm.messages.any { it.role == "user" }
             IconButton(onClick = onNewChat, enabled = canNew) {
                 Icon(Icons.Outlined.Edit, "New chat", tint = if (canNew) Ds.labelPrimary else Ds.labelCaption)
             }
         }
+    }
+}
+
+/** A small monitor: opens the Linux screen. */
+@Composable
+private fun MonitorGlyph(color: Color) {
+    Canvas(Modifier.size(22.dp)) {
+        val stroke = 1.8.dp.toPx()
+        val r = 3.dp.toPx()
+        drawRoundRect(color, cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r), style = androidx.compose.ui.graphics.drawscope.Stroke(stroke),
+            topLeft = Offset(stroke / 2, 2.dp.toPx()), size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height * 0.62f))
+        val baseY = size.height * 0.62f + 2.dp.toPx() + stroke
+        drawLine(color, Offset(size.width / 2, baseY), Offset(size.width / 2, size.height - 3.dp.toPx()), stroke)
+        drawLine(color, Offset(size.width * 0.3f, size.height - 2.dp.toPx()), Offset(size.width * 0.7f, size.height - 2.dp.toPx()), stroke, StrokeCap.Round)
     }
 }
 
