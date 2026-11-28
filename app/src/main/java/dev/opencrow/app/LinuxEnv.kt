@@ -148,6 +148,8 @@ class LinuxEnv(private val ctx: Context) {
         val cmd = buildList {
             add(proot.path)
             add("--kill-on-exit"); add("--link2symlink"); add("-0")
+            // Emulate System V shared memory (Android has none): X servers, x11vnc and GUI toolkits use it.
+            add("--sysvipc")
             add("-r"); add(rootfs.path)
             listOf("/dev", "/proc", "/sys").forEach { add("-b"); add(it) }
             // Android has no /dev/shm; Python's multiprocessing (semaphores) needs a writable one.

@@ -69,7 +69,9 @@ class DisplayManager(
             if (runCatching { c.connect(2_000) }.isSuccess) { client = c; onStatus(null); touch(); return null }
             Thread.sleep(300)
         }
-        val log = runCatching { File(linux.rootfs, "tmp/oc-vnc.log").readText().takeLast(400) + File(linux.rootfs, "tmp/oc-xvfb.log").readText().takeLast(300) }.getOrDefault("")
+        val log = runCatching {
+            "x11vnc: " + File(linux.rootfs, "tmp/oc-vnc.log").readText().lines().filter { it.isNotBlank() && !it.contains("xkbcomp") && !it.startsWith(">") }.takeLast(12).joinToString("\n")
+        }.getOrDefault("")
         stop(); onStatus(null)
         return "the screen didn't start" + if (log.isBlank()) "" else ":\n$log"
     }
@@ -139,7 +141,7 @@ class DisplayManager(
             i=0; while [ ! -e /tmp/.X11-unix/X1 ] && [ ${d}i -lt 100 ]; do sleep 0.1; i=${d}((i+1)); done
             xsetroot -solid '#1e2228' 2>/dev/null
             $desktopCmd >/tmp/oc-desktop.log 2>&1 &
-            x11vnc -display :1 -localhost -rfbport $PORT -forever -shared -nopw -quiet -noxdamage >/tmp/oc-vnc.log 2>&1 &
+            x11vnc -display :1 -localhost -rfbport $PORT -forever -shared -nopw -noshm -noxdamage >/tmp/oc-vnc.log 2>&1 &
             while true; do if read -r cmd < /tmp/.oc-launch; then (cd /workspace && sh -c "${d}cmd") >>/tmp/oc-launch.log 2>&1 & fi; done
         """.trimIndent()
     }
