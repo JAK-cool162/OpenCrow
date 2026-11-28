@@ -570,7 +570,7 @@ private fun UserBubble(text: String, images: List<String> = emptyList()) {
 private fun DataUrlImage(url: String, modifier: Modifier, fit: Boolean = false) {
     val bmp = remember(url.length, url.hashCode()) {
         runCatching {
-            val bytes = android.util.Base64.decode(url.substringAfter(","), android.util.Base64.DEFAULT)
+            val bytes = android.util.Base64.decode(url.substringAfter(";base64,", url.substringAfter(",")), android.util.Base64.DEFAULT)
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
         }.getOrNull()
     }

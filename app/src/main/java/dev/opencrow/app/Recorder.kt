@@ -193,7 +193,7 @@ private class RecBridge(private val req: RecordRequest, private val vm: MainView
                 val ext = if (mime.contains("mp4")) "mp4" else "webm"
                 val f = File(req.out.path + "." + ext)
                 f.parentFile?.mkdirs()
-                f.writeBytes(Base64.decode(dataUrl.substringAfter(","), Base64.DEFAULT))
+                f.writeBytes(Base64.decode(dataUrl.substringAfter(";base64,", dataUrl.substringAfter(",")), Base64.DEFAULT))
                 RecordResult(f, mime, width, height, audio = hasAudio)
             }.getOrElse { RecordResult(null, null, 0, 0, "couldn't save the video: ${it.message}") }
             vm.finishRecording(req, r)

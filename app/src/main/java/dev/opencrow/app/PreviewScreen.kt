@@ -104,7 +104,7 @@ private class DownloadSaver(private val ctx: Context, private val project: File,
         thread {
             runCatching {
                 val mime = dataUrl.substringAfter("data:").substringBefore(';').ifBlank { "application/octet-stream" }
-                val bytes = Base64.decode(dataUrl.substringAfter(","), Base64.DEFAULT)
+                val bytes = Base64.decode(dataUrl.substringAfter(";base64,", dataUrl.substringAfter(",")), Base64.DEFAULT)
                 store(fixExtension(name, mime), mime) { it.write(bytes) }
             }.onFailure { report("Couldn't save $name: ${it.message}") }
         }

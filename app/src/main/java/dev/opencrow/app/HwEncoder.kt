@@ -55,10 +55,19 @@ object HwEncoder {
         var audioTrack = -1
         var muxing = false
         val info = MediaCodec.BufferInfo()
-        val argb = IntArray(w * h)
-        val canvasBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(canvasBmp)
         var written = 0
+        // PNG decoding and colour conversion are the slow part: do them on several cores, a few
+        // frames ahead of the encoder, and keep the encoder fed in order.
+        val workers = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
+        val ahead = ArrayDeque<java.util.concurrent.Future<Yuv>>()
+        var next = 0
+        fun refill() {
+            while (ahead.size < workers + 2 && next < frames.size) {
+                val f = frames[next++]
+                ahead.addLast(pool.submit<Yuv> { toYuv(f, w, h) })
+            }
+        }
 
         fun drain(endOfStream: Boolean) {
             var waits = 0
@@ -90,14 +99,10 @@ object HwEncoder {
 
         try {
             codec.start()
-            for ((i, f) in frames.withIndex()) {
-                val bmp = BitmapFactory.decodeFile(f.path) ?: throw IllegalStateException("can't read frame ${f.name}")
-                // Draw onto a fixed-size canvas: frames of another size are scaled, transparency becomes black.
-                canvas.drawColor(Color.BLACK)
-                if (bmp.width == w && bmp.height == h) canvas.drawBitmap(bmp, 0f, 0f, null)
-                else canvas.drawBitmap(bmp, null, android.graphics.Rect(0, 0, w, h), null)
-                bmp.recycle()
-                canvasBmp.getPixels(argb, 0, w, 0, 0, w, h)
+            refill()
+            for (i in frames.indices) {
+                val yuv = ahead.removeFirst().get()
+                refill()
                 var idx: Int
                 while (true) {
                     idx = codec.dequeueInputBuffer(TIMEOUT_US)
@@ -105,7 +110,7 @@ object HwEncoder {
                     drain(false)
                 }
                 val image = codec.getInputImage(idx) ?: throw IllegalStateException("the encoder gave no input image")
-                writeYuv(argb, w, h, image)
+                yuv.writeTo(image)
                 codec.queueInputBuffer(idx, 0, w * h * 3 / 2, i * 1_000_000L / fps, 0)
                 written++
                 drain(false)
@@ -126,52 +131,72 @@ object HwEncoder {
             }
             return EncodeResult(width = w, height = h, frames = written, audio = sound != null, millis = System.currentTimeMillis() - started)
         } catch (e: Exception) {
-            return EncodeResult(e.message ?: e.toString())
+            val cause = (e as? java.util.concurrent.ExecutionException)?.cause ?: e
+            return EncodeResult(cause.message ?: cause.toString())
         } finally {
+            pool.shutdownNow()
             runCatching { codec.stop() }; codec.release()
             runCatching { if (muxing) muxer.stop() }; runCatching { muxer.release() }
-            canvasBmp.recycle()
         }
     }
 
-    /** ARGB to YUV 4:2:0 (BT.601, limited range), written through the image's plane strides. */
-    private fun writeYuv(argb: IntArray, w: Int, h: Int, image: android.media.Image) {
-        val (yP, uP, vP) = image.planes
-        val yBuf = yP.buffer; val uBuf = uP.buffer; val vBuf = vP.buffer
-        val yRow = yP.rowStride; val yPix = yP.pixelStride
-        val uRow = uP.rowStride; val uPix = uP.pixelStride
-        val vRow = vP.rowStride; val vPix = vP.pixelStride
-        val yLine = ByteArray(if (yPix == 1) w else 0)
-        for (j in 0 until h) {
-            val row = j * w
-            if (yPix == 1) {
-                for (i in 0 until w) {
-                    val c = argb[row + i]
-                    val r = (c shr 16) and 0xff; val g = (c shr 8) and 0xff; val b = c and 0xff
-                    yLine[i] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte()
-                }
-                yBuf.position(j * yRow); yBuf.put(yLine, 0, w)
+    /** One frame as planar YUV 4:2:0 (BT.601, limited range). */
+    private class Yuv(val w: Int, val h: Int, val y: ByteArray, val u: ByteArray, val v: ByteArray) {
+        /** Copies into the encoder's input image, whatever its plane strides. */
+        fun writeTo(image: android.media.Image) {
+            val (yP, uP, vP) = image.planes
+            val cw = w / 2; val ch = h / 2
+            copyPlane(yP, y, w, h)
+            copyPlane(uP, u, cw, ch)
+            copyPlane(vP, v, cw, ch)
+        }
+
+        private fun copyPlane(p: android.media.Image.Plane, src: ByteArray, pw: Int, ph: Int) {
+            val buf = p.buffer; val row = p.rowStride; val pix = p.pixelStride
+            if (pix == 1) {
+                for (j in 0 until ph) { buf.position(j * row); buf.put(src, j * pw, pw) }
             } else {
-                for (i in 0 until w) {
-                    val c = argb[row + i]
-                    val r = (c shr 16) and 0xff; val g = (c shr 8) and 0xff; val b = c and 0xff
-                    yBuf.put(j * yRow + i * yPix, (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte())
-                }
+                for (j in 0 until ph) { val o = j * row; val s = j * pw; for (i in 0 until pw) buf.put(o + i * pix, src[s + i]) }
             }
         }
-        for (j in 0 until h / 2) {
-            for (i in 0 until w / 2) {
+    }
+
+    /** Decodes a frame (scaled to w x h, transparency on black) and converts it to YUV. Runs on a worker. */
+    private fun toYuv(f: File, w: Int, h: Int): Yuv {
+        val bmp = BitmapFactory.decodeFile(f.path) ?: throw IllegalStateException("can't read frame ${f.name}")
+        val argb = IntArray(w * h)
+        if (bmp.width == w && bmp.height == h && !bmp.hasAlpha()) {
+            bmp.getPixels(argb, 0, w, 0, 0, w, h)
+        } else {
+            val c = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            Canvas(c).apply {
+                drawColor(Color.BLACK)
+                if (bmp.width == w && bmp.height == h) drawBitmap(bmp, 0f, 0f, null)
+                else drawBitmap(bmp, null, android.graphics.Rect(0, 0, w, h), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+            }
+            c.getPixels(argb, 0, w, 0, 0, w, h); c.recycle()
+        }
+        bmp.recycle()
+        val y = ByteArray(w * h)
+        for (k in 0 until w * h) {
+            val c = argb[k]
+            y[k] = (((66 * ((c shr 16) and 0xff) + 129 * ((c shr 8) and 0xff) + 25 * (c and 0xff) + 128) shr 8) + 16).toByte()
+        }
+        val cw = w / 2; val ch = h / 2
+        val u = ByteArray(cw * ch); val v = ByteArray(cw * ch)
+        for (j in 0 until ch) {
+            val r0 = j * 2 * w; val r1 = r0 + w
+            for (i in 0 until cw) {
                 // Average the 2x2 block for smoother colour edges.
-                var r = 0; var g = 0; var b = 0
-                for (dy in 0..1) for (dx in 0..1) {
-                    val c = argb[(j * 2 + dy) * w + i * 2 + dx]
-                    r += (c shr 16) and 0xff; g += (c shr 8) and 0xff; b += c and 0xff
-                }
-                r = r shr 2; g = g shr 2; b = b shr 2
-                uBuf.put(j * uRow + i * uPix, (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).toByte())
-                vBuf.put(j * vRow + i * vPix, (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).toByte())
+                val a0 = argb[r0 + 2 * i]; val a1 = argb[r0 + 2 * i + 1]; val a2 = argb[r1 + 2 * i]; val a3 = argb[r1 + 2 * i + 1]
+                val r = (((a0 shr 16) and 0xff) + ((a1 shr 16) and 0xff) + ((a2 shr 16) and 0xff) + ((a3 shr 16) and 0xff)) shr 2
+                val g = (((a0 shr 8) and 0xff) + ((a1 shr 8) and 0xff) + ((a2 shr 8) and 0xff) + ((a3 shr 8) and 0xff)) shr 2
+                val b = ((a0 and 0xff) + (a1 and 0xff) + (a2 and 0xff) + (a3 and 0xff)) shr 2
+                u[j * cw + i] = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).toByte()
+                v[j * cw + i] = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).toByte()
             }
         }
+        return Yuv(w, h, y, u, v)
     }
 
     private class Sample(val data: ByteBuffer, val info: MediaCodec.BufferInfo)

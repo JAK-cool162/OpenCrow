@@ -124,6 +124,8 @@ class LinuxEnv(private val ctx: Context) {
             add("--kill-on-exit"); add("--link2symlink"); add("-0")
             add("-r"); add(rootfs.path)
             listOf("/dev", "/proc", "/sys").forEach { add("-b"); add(it) }
+            // Android has no /dev/shm; Python's multiprocessing (semaphores) needs a writable one.
+            add("-b"); add("${File(home, "shm").apply { mkdirs() }.path}:/dev/shm")
             add("-b"); add("/dev/urandom:/dev/random")
             add("-b"); add("${project.canonicalPath}:/workspace")
             if (storage != null) { add("-b"); add("${storage.path}:/storage") }
