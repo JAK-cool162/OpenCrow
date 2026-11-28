@@ -664,7 +664,7 @@ private fun LinuxSection(vm: MainViewModel) {
                     Column(Modifier.weight(1f).padding(end = 10.dp)) {
                         Text("GPU acceleration (experimental)", fontWeight = FontWeight.Medium)
                         Text(
-                            "OpenGL programs in Linux draw on the phone's GPU through virgl instead of the CPU. Applies to new chats.",
+                            "Any OpenGL program in Linux draws on the phone's GPU (through the app). Downloads a 7 MB driver the first time. New chats are told about it.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }

@@ -324,9 +324,10 @@ class Agent(
             from Python (e.g. joint positions; draw shapes as distance fields): prefer it for anything
             animated. render records a page in real time and needs OpenCrow on screen.
         """.trimIndent() + (if (gpu) "\n" + """
-            OpenGL in Linux runs on the phone's GPU (Mesa's virpipe driver to a virgl server; already set up in the
-            environment). Install mesa-dri-gallium plus mesa-egl or mesa-gl. Render headless with EGL surfaceless
-            (EGL_PLATFORM=surfaceless) or under xvfb-run. If GL fails, retry with GALLIUM_DRIVER=llvmpipe (CPU).
+            GPU mode is on: OpenGL from any Linux program (up to 4.3 core, GLES 3) runs on the phone's GPU through
+            OpenCrow's virgl driver; the environment is already set up. Render headless with EGL surfaceless
+            (EGL_PLATFORM=surfaceless, e.g. moderngl.create_standalone_context(backend='egl')) or under xvfb-run.
+            If GL misbehaves, run that command with GALLIUM_DRIVER=softpipe or unset LD_LIBRARY_PATH (CPU).
         """.trimIndent() else "") else ""
     }
 }

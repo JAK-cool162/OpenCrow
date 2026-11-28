@@ -61,12 +61,36 @@ class LinuxEnv(private val ctx: Context) {
     // virgl_test_server runs as an Android program, so it can use the phone's own EGL/GLES driver.
     // Inside Linux, Mesa's virpipe driver sends OpenGL commands to it over a socket in /tmp.
 
-    /**
-     * The virgl server ships in the APK, but Alpine's Mesa has no virgl OpenGL driver, so Linux
-     * can't use it yet (Venus + Zink is the possible route). GPU work goes through the app's
-     * render service instead (the `opencrow` command), so this stays off for now.
-     */
-    val gpuSupported: Boolean get() = false && virgl.exists()
+    /** The APK carries the virgl server (built in CI; a build without it has no GPU option). */
+    val gpuSupported: Boolean get() = virgl.exists()
+
+    /** OpenCrow's own Mesa with the virgl driver (Alpine's has none), in /opt/opencrow-gl. */
+    private val glDir get() = File(rootfs, "opt/opencrow-gl")
+    val glInstalled: Boolean get() = File(glDir, "lib/libEGL.so.1").exists()
+
+    /** Downloads OpenCrow's Mesa build (checked against its published SHA-256) and the libraries it needs. */
+    fun installGl(progress: (String) -> Unit) {
+        val base = "https://github.com/JAK-cool162/OpenCrow/releases/download/$GL_TAG"
+        progress("Downloading the GPU driver (about 7 MB)…")
+        val archive = File(home, "opencrow-gl.tar.gz")
+        Http.download("$base/opencrow-gl-aarch64.tar.gz", archive)
+        val want = File(home, "opencrow-gl.sha256").also { Http.download("$base/opencrow-gl-aarch64.tar.gz.sha256", it) }.readText().trim().take(64)
+        val sha = MessageDigest.getInstance("SHA-256").digest(archive.readBytes()).joinToString("") { "%02x".format(it) }
+        File(home, "opencrow-gl.sha256").delete()
+        if (sha != want) { archive.delete(); error("download didn't match its checksum; try again") }
+        progress("Unpacking…")
+        glDir.deleteRecursively()
+        File(rootfs, "opt").mkdirs()
+        archive.inputStream().use { TarGz.extract(it, File(rootfs, "opt")) { } }
+        archive.delete()
+        progress("Installing libraries…")
+        val r = run(File(home, "tmp").apply { mkdirs() }, null,
+            "apk add --no-progress libx11 libxext libxxf86vm libdrm libxcb libxshmfence zlib zstd-libs libstdc++ libgcc 2>&1 | tail -3", 600)
+        if (r.isError) error("couldn't install libraries: ${r.text.take(300)}")
+        if (!glInstalled) error("the driver didn't unpack")
+    }
+
+    fun removeGl() { glDir.deleteRecursively() }
 
     var gpuEnabled: Boolean
         get() = gpuSupported && prefs.getBoolean("gpu", false)
@@ -135,6 +159,13 @@ class LinuxEnv(private val ctx: Context) {
             add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"); add("TMPDIR=/tmp")
             // Lets the `opencrow` command tell the app which project /workspace is.
             add("OPENCROW_PROJECT=${project.canonicalPath}")
+            // GPU mode: OpenGL from Linux programs goes through OpenCrow's Mesa (virgl driver) to the
+            // virgl server in the app, which draws on the phone's GPU. Only when the server is up;
+            // otherwise programs use Alpine's Mesa on the CPU as usual.
+            if (gpuEnabled && glInstalled && ensureGpu() == null) {
+                add("LD_LIBRARY_PATH=/opt/opencrow-gl/lib"); add("LIBGL_DRIVERS_PATH=/opt/opencrow-gl/lib/dri")
+                add("GALLIUM_DRIVER=virpipe"); add("LIBGL_ALWAYS_SOFTWARE=1"); add("VTEST_SOCKET_NAME=/tmp/.virgl_test")
+            }
             add("/bin/sh"); add("-c"); add(command)
         }
         val env = mapOf(
@@ -150,6 +181,7 @@ class LinuxEnv(private val ctx: Context) {
 
     companion object {
         const val URL = "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz"
+        const val GL_TAG = "linux-gl-26.1.6"
         const val SHA256 = "4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de"
     }
 }

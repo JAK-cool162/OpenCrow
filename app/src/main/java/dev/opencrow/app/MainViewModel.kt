@@ -412,7 +412,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             guard = guard,
             approver = approver,
             model = { currentModel },
-            systemPrompt = Agent.defaultSystemPrompt(name, github = github, linux = linux.installed, gpu = false),
+            systemPrompt = Agent.defaultSystemPrompt(name, github = github, linux = linux.installed, gpu = linux.installed && linux.gpuEnabled && linux.glInstalled),
             onUsage = onUsage,
         )
     }
@@ -723,33 +723,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var gpuEnabled by mutableStateOf(linux.gpuEnabled); private set
     var gpuStatus by mutableStateOf<String?>(null); private set
 
-    fun setGpu(on: Boolean) { linux.gpuEnabled = on; gpuEnabled = linux.gpuEnabled; gpuStatus = null }
+    /** Turning GPU mode on downloads OpenCrow's GPU driver the first time, then tests it. */
+    fun setGpu(on: Boolean) {
+        linux.gpuEnabled = on; gpuEnabled = linux.gpuEnabled; gpuStatus = null
+        if (on && !linux.glInstalled) {
+            gpuStatus = "Installing the GPU driver…"
+            viewModelScope.launch {
+                val err = withContext(Dispatchers.IO) {
+                    runCatching { linux.installGl { msg -> viewModelScope.launch(Dispatchers.Main) { gpuStatus = msg } } }.exceptionOrNull()
+                }
+                if (err != null) { gpuStatus = "Error: ${err.message}"; linux.gpuEnabled = false; gpuEnabled = false }
+                else testGpu()
+            }
+        } else if (on) testGpu()
+    }
 
-    /** Starts the GPU server and asks Mesa in Linux which renderer it gets. */
+    /** Starts the GPU server and asks OpenGL in Linux which renderer it gets. */
     fun testGpu() {
-        gpuStatus = "Testing… (installs Mesa the first time, about 30 MB)"
+        gpuStatus = "Testing…"
         viewModelScope.launch {
             gpuStatus = withContext(Dispatchers.IO) {
                 linux.ensureGpu()?.let { return@withContext "Error: $it" }
                 val r = linux.run(
                     File(ctx.cacheDir, "linux-test").apply { mkdirs() }, null,
-                    "apk add -q mesa-dri-gallium mesa-egl mesa-gl mesa-utils 2>&1 | tail -4; " +
-                        "export XDG_RUNTIME_DIR=/tmp EGL_PLATFORM=surfaceless; " +
-                        "echo '--- socket'; ls -la /tmp/.virgl_test 2>&1; " +
-                        "echo '--- CPU baseline (llvmpipe)'; GALLIUM_DRIVER=llvmpipe eglinfo -B -p surfaceless 2>&1 | grep -iE 'renderer|error|fail' | head -4; " +
-                        "echo '--- GPU (virpipe)'; EGL_LOG_LEVEL=debug MESA_DEBUG=1 eglinfo -B -p surfaceless 2>&1 | grep -viE '^\\s*$|extensions|^ +[A-Z_a-z]+,' | tail -25",
+                    "apk add -q mesa-utils >/dev/null 2>&1; EGL_PLATFORM=surfaceless eglinfo -B -p surfaceless 2>&1 | grep -iE 'renderer|core profile version|error|fail' | head -6",
                     600,
                 )
                 val out = r.text.substringBefore("\n[exit code").trim()
-                val log = runCatching { linux.gpuLog.readText().trim().takeLast(600) }.getOrDefault("")
-                val details = out + if (log.isEmpty()) "\n--- server log: (empty)" else "\n--- server log\n$log"
-                val gpuPart = out.substringAfter("--- GPU (virpipe)", "")
-                when {
-                    gpuPart.lines().any { it.contains("renderer", true) && it.contains("virgl", true) } ->
-                        "Working: " + gpuPart.lines().first { it.contains("renderer", true) && it.contains("virgl", true) }.substringAfter(":").trim()
-                    gpuPart.contains("llvmpipe", true) -> "Not connected: Mesa fell back to the CPU (llvmpipe).\n$details"
-                    else -> "Error:\n$details"
-                }
+                val log = runCatching { linux.gpuLog.readText().trim().takeLast(500) }.getOrDefault("")
+                val line = out.lines().firstOrNull { it.contains("renderer", true) && it.contains("virgl", true) }
+                if (line != null) "Working: " + line.substringAfter(":").trim() +
+                    (out.lines().firstOrNull { it.contains("core profile version", true) }?.let { " · OpenGL " + it.substringAfter(":").trim() } ?: "")
+                else "Error:\n$out" + if (log.isEmpty()) "" else "\n--- server log\n$log"
             }
         }
     }
