@@ -25,6 +25,8 @@ sealed interface AgentEvent {
     data class Retrying(val attempt: Int, val maxAttempts: Int, val reason: String) : AgentEvent
     /** Old history was trimmed and/or summarised to stay inside the context window. */
     data class Compacted(val summarised: Boolean, val tokensBefore: Int, val tokensAfter: Int) : AgentEvent
+    /** Queued user messages were handed to the model mid-turn. */
+    data class UserMessageAdded(val texts: List<String>) : AgentEvent
     data object Finished : AgentEvent
 }
 
@@ -81,6 +83,9 @@ class Agent(
     fun stop() { cancel?.cancel() }
 
     /** Sends one user message; [images] are data URLs shown to the model with it. */
+    /** Messages the user sent while the agent was working; read between steps. */
+    val inbox = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
     suspend fun send(userText: String, images: List<String> = emptyList(), emit: (AgentEvent) -> Unit) = withContext(Dispatchers.IO) {
         val token = CancelToken()
         cancel = token
@@ -147,6 +152,13 @@ class Agent(
             if (token.cancelled) {
                 emit(AgentEvent.Failed("Stopped."))
                 return
+            }
+            // Messages the user queued while tools ran: added after the tool results (append-only,
+            // so the cache still holds) and the model reads them on its next step.
+            val queued = generateSequence { inbox.poll() }.toList()
+            if (queued.isNotEmpty()) {
+                store.append(ChatMessage.user(queued.joinToString("\n\n")))
+                emit(AgentEvent.UserMessageAdded(queued))
             }
         }
         emit(AgentEvent.Failed("Stopped after $maxSteps steps. Send another message to continue."))

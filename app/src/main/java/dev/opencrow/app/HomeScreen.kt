@@ -823,6 +823,8 @@ private fun Composer(vm: MainViewModel) {
     var input by remember { mutableStateOf("") }
     var modelMenu by remember { mutableStateOf(false) }
     val canSend = (input.isNotBlank() || vm.pendingImages.isNotEmpty()) && !vm.running && !vm.addingImages
+    // While the agent works, typed text is queued instead (the button turns back into Stop when empty).
+    val canQueue = vm.running && input.isNotBlank()
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(4),
     ) { uris -> vm.addImages(uris) }
@@ -830,6 +832,22 @@ private fun Composer(vm: MainViewModel) {
         Modifier.fillMaxWidth().padding(horizontal = 12.dp).animateContentSize(tween(160)).clip(RoundedCornerShape(28.dp)).background(Ds.input)
             .border(0.5.dp, Ds.borderL2, RoundedCornerShape(28.dp)).padding(top = 8.dp),
     ) {
+        if (vm.queued.isNotEmpty()) Column(
+            Modifier.padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            vm.queued.forEachIndexed { i, q ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Ds.layer3).padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Queued", fontSize = 11.sp, color = Ds.accent, fontWeight = FontWeight.Medium)
+                    Text(q, Modifier.weight(1f).padding(horizontal = 8.dp), fontSize = 13.sp, color = Ds.labelSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Box(Modifier.size(26.dp).clip(CircleShape).clickable { vm.unqueue(i) }, contentAlignment = Alignment.Center) {
+                        Text("\u2715", fontSize = 11.sp, color = Ds.labelTertiary)
+                    }
+                }
+            }
+        }
         if (vm.pendingImages.isNotEmpty() || vm.addingImages) Row(
             Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -848,7 +866,7 @@ private fun Composer(vm: MainViewModel) {
             }
         }
         Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 18.dp, vertical = 8.dp)) {
-            if (input.isEmpty()) Text("Message or run a task…", fontSize = 16.sp, color = Ds.labelCaption)
+            if (input.isEmpty()) Text(if (vm.running) "Add a message for the agent…" else "Message or run a task…", fontSize = 16.sp, color = Ds.labelCaption)
             BasicTextField(
                 input, { input = it }, Modifier.fillMaxWidth().heightIn(max = 160.dp),
                 textStyle = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, color = Ds.labelPrimary),
@@ -882,10 +900,17 @@ private fun Composer(vm: MainViewModel) {
                 Modifier.size(36.dp).scale(animateFloatAsState(if (canSend || vm.running) 1f else 0.9f, spring(dampingRatio = 0.5f), label = "send").value)
                     .clip(CircleShape)
                     .background(animateColorAsState(if (vm.running || canSend) Ds.accent else Ds.layer3, tween(180), label = "sendColor").value)
-                    .clickable(enabled = vm.running || canSend) { if (vm.running) vm.stop() else { vm.send(input); input = "" } },
+                    .clickable(enabled = vm.running || canSend) {
+                        when {
+                            canQueue -> { vm.queue(input); input = "" }
+                            vm.running -> vm.stop()
+                            else -> { vm.send(input); input = "" }
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                if (vm.running) Box(Modifier.size(12.dp).background(Color.White, RoundedCornerShape(2.dp)))
+                if (canQueue) ArrowUp(Color.White)
+                else if (vm.running) Box(Modifier.size(12.dp).background(Color.White, RoundedCornerShape(2.dp)))
                 else ArrowUp(if (canSend) Color.White else Ds.labelCaption)
             }
         }

@@ -247,6 +247,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openProject(name: String) {
+        queued.clear()
         if (running) return
         project = name
         ctx.getSharedPreferences("ui", 0).edit().putString("lastProject", name).apply()
@@ -288,6 +289,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openChat(id: String) {
+        queued.clear()
         if (running) return
         val name = project ?: return
         val dir = File(chatsDir(name), id).apply { mkdirs() }
@@ -306,6 +308,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Starts a new chat in the project; the current one is kept in the list. */
     fun newChat() {
+        queued.clear()
         if (running) return
         val name = project ?: return
         if (messages.none { it.role == "user" }) return // already on an empty chat
@@ -486,10 +489,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removePendingImage(p: PendingImage) { pendingImages.remove(p) }
 
+    /** Messages typed while the agent works: handed over at its next step, or sent when it finishes. */
+    val queued = androidx.compose.runtime.mutableStateListOf<String>()
+    private var stoppedByUser = false
+
+    fun queue(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        if (running) { queued += t; agent?.inbox?.add(t) } else send(t)
+    }
+
+    fun unqueue(i: Int) {
+        val t = queued.getOrNull(i) ?: return
+        queued.removeAt(i)
+        agent?.inbox?.remove(t)
+    }
+
     fun send(text: String) {
         val a = agent ?: return
         val s = store ?: return
-        if ((text.isBlank() && pendingImages.isEmpty()) || running || addingImages) return
+        if ((text.isBlank() && pendingImages.isEmpty() && queued.isEmpty()) || running || addingImages) return
+        stoppedByUser = false
+        // Messages still queued from a stopped run go first.
+        if (queued.isNotEmpty()) {
+            val merged = (queued + text.trim()).filter { it.isNotBlank() }.joinToString("\n\n"); queued.clear()
+            return send(merged)
+        }
         val model = pickModel(text, pendingImages.isNotEmpty())
         if (ModelIds.isDeepSeek(model) && !hasApiKey) { error = "Add your DeepSeek API key in Settings > Providers."; return }
         ModelIds.provider(model)?.let { p ->
@@ -551,6 +576,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 else -> null
             }
             is AgentEvent.Failed -> error = e.message
+            is AgentEvent.UserMessageAdded -> { e.texts.forEach { queued.remove(it) }; syncMessages(s) }
             AgentEvent.Finished -> {
                 syncMessages(s, force = true)
                 val ordinal = messages.count { it.role == "user" } - 1
@@ -563,6 +589,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 refreshPlugins()
                 running = false; activity = null; streamingText = ""; streamingReasoning = ""
                 refreshChatStats()
+                // Anything still queued (sent while the final answer streamed) goes next, unless stopped.
+                agent?.inbox?.clear()
+                if (queued.isNotEmpty() && !stoppedByUser) {
+                    val next = queued.joinToString("\n\n"); queued.clear()
+                    send(next)
+                    if (running) return
+                }
                 AgentService.stop(ctx)
                 if (!appVisible) {
                     val last = messages.lastOrNull { it.role == "assistant" && !it.content.isNullOrBlank() }?.content
@@ -599,6 +632,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stop() {
+        stoppedByUser = true
         recording?.let { finishRecording(it, dev.opencrow.agent.RecordResult(null, null, 0, 0, "stopped by the user")) }
         subagents?.stop(); agent?.stop(); pending?.answer?.complete(false)
     }
