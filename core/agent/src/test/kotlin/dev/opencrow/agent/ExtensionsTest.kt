@@ -139,13 +139,42 @@ class ExtensionsTest {
         val plugins = PluginTools(tmp.newFolder("plugins"), ws)
         val created = plugins.run("create_plugin", """{"name":"greet","description":"Say hello","parameters":{"type":"object","properties":{"who":{"type":"string"}}},"script":"echo \"hello ${'$'}ARG_WHO\""}""")
         assertFalse(created.text, created.isError)
-        assertEquals(listOf("create_plugin", "greet"), plugins.definitions().map { it.toolName() })
+        assertEquals(listOf("create_plugin", "use_plugin", "plugins", "install_plugin", "greet"), plugins.definitions().map { it.toolName() })
         val out = plugins.run("greet", """{"who":"crow"}""")
         assertTrue(out.text, out.text.startsWith("hello crow"))
+        assertTrue(plugins.run("use_plugin", """{"name":"greet","arguments":{"who":"again"}}""").text.startsWith("hello again"))
         plugins.setEnabled("greet", false)
-        assertEquals(listOf("create_plugin"), plugins.definitions().map { it.toolName() })
+        assertEquals(listOf("create_plugin", "use_plugin", "plugins", "install_plugin"), plugins.definitions().map { it.toolName() })
         assertTrue(plugins.run("create_plugin", """{"name":"read_file","description":"x","script":"x"}""").isError)
         assertTrue(plugins.run("create_plugin", """{"name":"greet","description":"x","script":"x"}""").text.contains("overwrite"))
+    }
+
+    @Test fun linuxPluginsRunTheirCommandWithFilesSetupAndImages() {
+        val root = tmp.newFolder("proj")
+        val ws = Workspace(root)
+        val pluginDir = tmp.newFolder("plugins2")
+        val ran = mutableListOf<String>()
+        // Stand-in for Linux: maps /opt/opencrow-plugins to the plugins folder and runs sh in the project.
+        val linux = { command: String, env: Map<String, String>, timeout: Int ->
+            ran += command
+            val real = command.replace("/opt/opencrow-plugins", pluginDir.path)
+            ws.runShell(real, timeout, env.mapValues { (_, v) -> v.replace("/opt/opencrow-plugins", pluginDir.path) })
+        }
+        val plugins = PluginTools(pluginDir, ws, linux)
+        java.io.File(root, "pic.png").writeBytes(byteArrayOf(1, 2, 3))
+        val created = plugins.run("create_plugin", """{"name":"shout","description":"Upper-case text","runtime":"linux","command":"sh main.sh","setup":"echo setup > setup.log","files":{"main.sh":"echo \"${'$'}ARG_TEXT\" | tr a-z A-Z\necho @image pic.png"},"parameters":{"type":"object","properties":{"text":{"type":"string"}}}}""")
+        assertFalse(created.text, created.isError)
+        val r = plugins.run("use_plugin", """{"name":"shout","arguments":{"text":"caw"}}""")
+        assertFalse(r.text, r.isError)
+        assertTrue(r.text, r.text.startsWith("CAW"))
+        assertFalse(r.text.contains("@image"))
+        assertEquals(1, r.images?.size)
+        assertTrue(ran[1], ran[1].contains("/opt/opencrow-plugins/shout/main.sh"))
+        plugins.run("shout", """{"text":"x"}""")
+        assertEquals("setup runs once", 3, ran.size)
+        assertTrue(plugins.run("plugins", "{}").text.contains("shout [linux]"))
+        assertTrue(plugins.run("plugins", """{"name":"shout"}""").text.contains("main.sh"))
+        assertTrue(plugins.run("create_plugin", """{"name":"bad","description":"x","files":{"../escape.sh":"x"},"command":"sh x"}""").isError)
     }
 
     // ---------------- frozen tool list per chat ----------------

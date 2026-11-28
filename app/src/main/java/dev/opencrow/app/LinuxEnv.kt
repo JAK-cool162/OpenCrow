@@ -24,6 +24,8 @@ class LinuxEnv(private val ctx: Context) {
     private val loader = File(nativeDir, "libprootloader.so")
 
     private val virgl = File(nativeDir, "libvirgl.so")
+    /** The app's plugins folder, shown inside Linux at /opt/opencrow-plugins. */
+    var pluginsDir: File? = null
     private val prefs = ctx.getSharedPreferences("linux", Context.MODE_PRIVATE)
 
     val installed: Boolean get() = marker.exists() && File(rootfs, "bin/busybox").exists()
@@ -152,6 +154,7 @@ class LinuxEnv(private val ctx: Context) {
             add("-b"); add("${File(home, "shm").apply { mkdirs() }.path}:/dev/shm")
             add("-b"); add("/dev/urandom:/dev/random")
             add("-b"); add("${project.canonicalPath}:/workspace")
+            pluginsDir?.let { add("-b"); add("${it.apply { mkdirs() }.canonicalPath}:/opt/opencrow-plugins") }
             if (storage != null) { add("-b"); add("${storage.path}:/storage") }
             add("-w"); add(workdir ?: "/workspace")
             add("/usr/bin/env"); add("-i")

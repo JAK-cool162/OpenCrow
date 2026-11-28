@@ -504,9 +504,20 @@ private fun PluginsSection(vm: MainViewModel) {
     var viewing by remember { mutableStateOf<dev.opencrow.agent.PluginTools.Plugin?>(null) }
     if (vm.plugins.isEmpty()) {
         Text(
-            "None yet. Ask the agent to make one, e.g. \"create a plugin that zips the project\". New plugins appear in new chats.",
+            "None yet. Ask the agent to make one (e.g. \"make a plugin that resizes images with Python\"), or install one from GitHub below. The agent can use new plugins right away.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+    var source by remember { mutableStateOf("") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            source, { source = it }, Modifier.weight(1f), singleLine = true,
+            placeholder = { Text("GitHub owner/repo or .zip URL") }, textStyle = MaterialTheme.typography.bodySmall,
+        )
+        TextButton(onClick = { vm.installPlugin(source); source = "" }, enabled = source.isNotBlank()) { Text("Install") }
+    }
+    vm.pluginInstallStatus?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Error")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
     }
     vm.plugins.forEach { p ->
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { viewing = p }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -518,7 +529,18 @@ private fun PluginsSection(vm: MainViewModel) {
         }
     }
     viewing?.let { p ->
-        val script = remember(p) { runCatching { p.script.readText() }.getOrElse { "(can't read script)" } }
+        // Linux plugins may have no run.sh: show the command and the plugin's files instead.
+        val script = remember(p) {
+            val files = p.folder.walkTopDown().filter { it.isFile && !it.name.startsWith(".") && it.name != "disabled" }.toList()
+            buildString {
+                if (p.runtime == "linux") appendLine("runs in Linux: ${p.command.orEmpty()}")
+                p.setup?.let { appendLine("setup: $it") }
+                files.filter { it.name != "plugin.json" }.forEach { f ->
+                    appendLine("--- ${f.relativeTo(p.folder).path}")
+                    appendLine(runCatching { f.readText().take(3000) }.getOrDefault("(binary)"))
+                }
+            }.trim()
+        }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { viewing = null },
             title = { Text(p.name) },

@@ -147,6 +147,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var linuxInstalled by mutableStateOf(linux.installed); private set
 
     /** The phone's GPU and hardware encoder for Linux, through the `opencrow` command. */
+    init { linux.pluginsDir = pluginsDir }
+
     private val renderService = RenderService(linux, { storageReady }, { listOf(projectsRoot, ctx.cacheDir) }) { h, o, secs, fps -> record(h, o, secs, fps) }
 
     // ---------- MCP servers ----------
@@ -383,6 +385,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** `export K='v'; ...` for passing variables into a Linux command (env is reset inside proot). */
+    private fun exports(env: Map<String, String>) =
+        env.entries.joinToString("") { (k, v) -> "export $k='" + v.replace("'", "'\\''") + "'; " }
+
     private fun buildAgent(name: String, s: ConversationStore): Agent {
         val workspace = Workspace(File(projectsRoot, name), extraRoots = {
             if (storageReady) listOf(File("/storage"), Environment.getExternalStorageDirectory()) else emptyList()
@@ -392,7 +398,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (github) GitHubTools({ githubToken() }, workspace, onUnauthorized = {
                 viewModelScope.launch(Dispatchers.Main) { githubExpired = true }
             }) else null,
-            PluginTools(pluginsDir, workspace),
+            PluginTools(pluginsDir, workspace, if (linux.installed) { command, env, secs ->
+                renderService.ensureStarted()
+                linux.run(File(projectsRoot, name), if (storageReady) File("/storage") else null, exports(env) + command, secs)
+            } else null),
             WebTools(workspace, AndroidImageEncoder, visionAvailable = { canSee(currentModel) }),
             RecordTools(workspace, ::record) { v -> if (canSee(currentModel)) videoFrameForModel(v, ctx.cacheDir) else null },
             dev.opencrow.agent.EncodeTools(workspace, HwEncoder::encode) { v -> if (canSee(currentModel)) videoFrameForModel(v, ctx.cacheDir) else null },
@@ -491,7 +500,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             "fetch", "web_fetch" -> settings.autoApproveWrites && !outside
             "record_html", "encode_video" -> settings.autoApproveWrites
             // Changes GitHub or installs code: always ask.
-            "github_api", "github_push", "create_plugin" -> false
+            "github_api", "github_push", "create_plugin", "install_plugin" -> false
+            "plugins" -> true
             // Plugins are shell scripts: same rule as shell commands.
             else -> settings.autoApproveShell
         }
@@ -1051,6 +1061,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshPlugins() {
         plugins.clear()
         plugins += PluginTools(pluginsDir, Workspace(File(ctx.cacheDir, "plugin-scratch"))).list()
+    }
+
+    var pluginInstallStatus by mutableStateOf<String?>(null); private set
+
+    /** Installs a plugin from GitHub (owner/repo or URL) or a .zip URL, from Settings. */
+    fun installPlugin(source: String) {
+        if (source.isBlank()) return
+        pluginInstallStatus = "Installing…"
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                PluginTools(pluginsDir, Workspace(File(ctx.cacheDir, "plugin-scratch"))).run("install_plugin", kotlinx.serialization.json.buildJsonObject {
+                    put("source", kotlinx.serialization.json.JsonPrimitive(source.trim()))
+                }.toString())
+            }
+            pluginInstallStatus = r.text.lineSequence().first()
+            refreshPlugins()
+        }
     }
 
     fun setPluginEnabled(name: String, on: Boolean) {
