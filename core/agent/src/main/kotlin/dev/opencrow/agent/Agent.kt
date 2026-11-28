@@ -320,7 +320,9 @@ class Agent(
               opencrow render page.html --seconds 13 --fps 30 --out renders/v.mp4   (canvas/WebGL/Three.js, with sound)
               opencrow shader fx.frag --size 1080x1920 --seconds 5 --out renders/fx.mp4   (GLSL, Shadertoy mainImage ok)
               opencrow encode 'frames/*.png' --fps 30 --audio sound.wav --out renders/v.mp4   (frames from any script)
-            Rendering records in real time; OpenCrow must stay on screen meanwhile.
+            shader renders off-screen faster than real time, and --uniforms U.jsonl drives uniforms per frame
+            from Python (e.g. joint positions; draw shapes as distance fields): prefer it for anything
+            animated. render records a page in real time and needs OpenCrow on screen.
         """.trimIndent() + (if (gpu) "\n" + """
             OpenGL in Linux runs on the phone's GPU (Mesa's virpipe driver to a virgl server; already set up in the
             environment). Install mesa-dri-gallium plus mesa-egl or mesa-gl. Render headless with EGL surfaceless

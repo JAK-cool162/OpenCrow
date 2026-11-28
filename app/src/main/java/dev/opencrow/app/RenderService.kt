@@ -108,15 +108,43 @@ class RenderService(
         return recordTo(html, a, map)
     }
 
+    /**
+     * Shaders render off-screen on the GPU with a fixed clock (faster than real time, no window
+     * needed), straight into the hardware encoder or out as PNG frames.
+     */
     private fun shader(a: JsonObject): String {
         val map = PathMap(a)
         val frag = map.file(a.str("input") ?: return "error: give the shader file")
         if (!frag.isFile) return "error: ${a.str("input")} not found"
         val (w, h) = (a.str("size") ?: "1080x1920").lowercase().split('x').map { it.trim().toIntOrNull() ?: 0 }.let { (it.getOrElse(0) { 0 }) to (it.getOrElse(1) { 0 }) }
         if (w !in 16..4096 || h !in 16..4096) return "error: --size must be like 1080x1920"
-        val page = File(linux.rootfs, "tmp/opencrow-shader-${System.nanoTime()}.html")
-        page.writeText(shaderPage(frag.readText(), w, h))
-        return try { recordTo(page, a, map) } finally { page.delete() }
+        val fps = (a.int("fps") ?: 30).coerceIn(1, 120)
+        val uniforms = a.str("uniforms")?.let { u ->
+            val f = map.file(u)
+            if (!f.isFile) return "error: uniforms file $u not found"
+            try { GlRenderer.readUniforms(f) } catch (e: Exception) { return "error: can't read $u: ${e.message}" }
+        }.orEmpty()
+        val seconds = a.str("seconds")?.toDoubleOrNull()
+        val frames = when {
+            seconds != null -> (seconds * fps).toInt()
+            uniforms.size > 1 -> uniforms.size
+            else -> 5 * fps
+        }.coerceIn(1, 36_000)
+        val framesDir = a.str("out-frames")?.let { map.file(it) }
+        val outGuest = a.str("out")
+        if (framesDir == null && outGuest == null) return "error: give --out file.mp4 or --out-frames DIR"
+        val out = outGuest?.let { map.file(it) }
+        if (out != null && out.extension.lowercase() != "mp4") return "error: --out must end in .mp4"
+        out?.parentFile?.mkdirs()
+        val audio = a.str("audio")?.let { map.file(it).takeIf { f -> f.isFile } ?: return "error: audio $it not found" }
+        val r = synchronized(renderLock) {
+            GlRenderer.run(GlRenderer.Job(frag.readText(), w and 1.inv(), h and 1.inv(), frames, fps, uniforms, audio, if (framesDir == null) out else null, framesDir))
+        }
+        if (r.error != null) return "error: ${r.error}"
+        val speed = "%.1fs (%.0f fps)".format(r.millis / 1000.0, r.frames * 1000.0 / r.millis.coerceAtLeast(1))
+        return if (framesDir != null) "ok: rendered ${r.frames} frames ${r.width}x${r.height} on the GPU in $speed -> ${a.str("out-frames")}/frame_00000.png ..."
+        else "ok: rendered ${r.frames} frames (%.1fs at ${fps}fps), ${r.width}x${r.height}, on the GPU, H.264 (hardware), ".format(r.frames.toDouble() / fps) +
+            (if (r.audio) "with sound" else "no sound") + ", in $speed -> $outGuest"
     }
 
     private fun recordTo(html: File, a: JsonObject, map: PathMap): String {
@@ -186,33 +214,6 @@ class RenderService(
     private fun JsonObject.int(k: String) = this[k]?.jsonPrimitive?.intOrNull
 
     companion object {
-        /** A page that draws a fragment shader on one WebGL2 canvas. Shadertoy-style mainImage works too. */
-        fun shaderPage(src: String, w: Int, h: Int): String {
-            val shadertoy = Regex("void\\s+mainImage\\s*\\(").containsMatchIn(src)
-            val body = if (shadertoy) {
-                "#version 300 es\nprecision highp float;\nuniform vec3 iResolution;\nuniform float iTime;\nuniform float iTimeDelta;\nuniform int iFrame;\nuniform vec4 iMouse;\nout vec4 ocFragColor;\n" +
-                    src.replace(Regex("^\\s*#version[^\\n]*\\n"), "") +
-                    "\nvoid main(){ vec4 c = vec4(0.0); mainImage(c, gl_FragCoord.xy); ocFragColor = vec4(c.rgb, 1.0); }\n"
-            } else src
-            val js = Json.encodeToString(kotlinx.serialization.json.JsonPrimitive.serializer(), kotlinx.serialization.json.JsonPrimitive(body))
-            return """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>html,body{margin:0;background:#000;height:100%;display:flex;align-items:center;justify-content:center}canvas{max-width:100vw;max-height:100vh}</style></head>
-<body><canvas id="c" width="$w" height="$h"></canvas><script>
-var c=document.getElementById('c'),gl=c.getContext('webgl2',{preserveDrawingBuffer:true});
-function fail(m){try{OpenCrowRec.fail('shader error: '+m);}catch(e){}document.body.innerHTML='<pre style="color:#f55;white-space:pre-wrap">'+m+'</pre>';throw new Error(m);}
-if(!gl)fail('WebGL2 is not available');
-function sh(t,s){var o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))fail(gl.getShaderInfoLog(o));return o;}
-var p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,'#version 300 es\nvoid main(){vec2 v=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(v*2.0-1.0,0.0,1.0);}'));
-gl.attachShader(p,sh(gl.FRAGMENT_SHADER,$js));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))fail(gl.getProgramInfoLog(p));gl.useProgram(p);
-var u=function(n){return gl.getUniformLocation(p,n);},t0=performance.now(),last=t0,frame=0;
-function draw(now){var t=(now-t0)/1000;gl.viewport(0,0,c.width,c.height);
-gl.uniform3f(u('iResolution'),c.width,c.height,1);gl.uniform2f(u('u_resolution'),c.width,c.height);
-gl.uniform1f(u('iTime'),t);gl.uniform1f(u('u_time'),t);gl.uniform1f(u('iTimeDelta'),(now-last)/1000);gl.uniform1i(u('iFrame'),frame++);
-gl.uniform4f(u('iMouse'),0,0,0,0);last=now;gl.drawArrays(gl.TRIANGLES,0,3);requestAnimationFrame(draw);}
-requestAnimationFrame(draw);
-</script></body></html>"""
-        }
-
         /** The `opencrow` command inside Linux (busybox sh + wget). */
         private val CLI = """#!/bin/sh
 # opencrow: the phone's GPU and hardware video encoder, provided by the OpenCrow app.
@@ -222,12 +223,19 @@ Usage:
   opencrow render PAGE.html --seconds N [--fps 30] --out OUT.mp4
       Render an HTML page (canvas, WebGL, Three.js...) on the GPU and record it with the
       hardware encoder, with its Web Audio sound. Records in real time.
-  opencrow shader FILE.frag [--size 1080x1920] [--seconds 5] [--fps 30] --out OUT.mp4
-      Render a GLSL ES 3.00 fragment shader on the GPU. Shadertoy-style mainImage() works;
-      uniforms iResolution, iTime, iFrame (and u_resolution, u_time) are set.
+  opencrow shader FILE.frag [--size 1080x1920] [--seconds 5] [--fps 30]
+                [--uniforms U.json] [--audio SOUND.wav] (--out OUT.mp4 | --out-frames DIR)
+      Render a GLSL ES 3.00 fragment shader off-screen on the GPU, faster than real time
+      (OpenCrow doesn't need to be on screen). Shadertoy-style mainImage() works; iResolution,
+      iTime, iFrame (and u_resolution, u_time) are set from a fixed clock.
+      --uniforms drives your own uniforms per frame, e.g. joint positions computed in Python:
+      JSON Lines (one object per frame), a JSON array of objects, {"frames":[...]}, or one
+      object for all frames. Numbers set float/int, arrays set vecN/matN/uniform arrays
+      (e.g. "joints":[[x,y],...] for uniform vec2 joints[26]). Without --seconds, the number
+      of frames is the number of uniform objects. --out-frames writes frame_00000.png...
   opencrow encode 'FRAMES/*.png' [--fps 30] [--audio SOUND.wav|.m4a] --out OUT.mp4
       Encode image frames (natural name order) with the hardware H.264 encoder.
-OpenCrow has to be open on screen while it renders.
+render needs OpenCrow open on screen (it records a web page); shader and encode don't.
 EOF
 }
 [ $# -lt 1 ] && { usage; exit 2; }
@@ -238,7 +246,7 @@ body="\"cwd\":$(q "${'$'}PWD"),\"project\":$(q "${'$'}{OPENCROW_PROJECT:-}")"
 while [ $# -gt 0 ]; do
   case "$1" in
     --seconds|--fps) body="${'$'}body,\"${'$'}{1#--}\":${'$'}2"; shift 2 ;;
-    --out|--audio|--size) body="${'$'}body,\"${'$'}{1#--}\":$(q "$2")"; shift 2 ;;
+    --out|--audio|--size|--uniforms|--out-frames) body="${'$'}body,\"${'$'}{1#--}\":$(q "$2")"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "opencrow: unknown option $1" >&2; exit 2 ;;
     *) body="${'$'}body,\"input\":$(q "$1")"; shift ;;

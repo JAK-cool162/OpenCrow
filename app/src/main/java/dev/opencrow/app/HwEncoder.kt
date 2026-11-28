@@ -23,7 +23,6 @@ object HwEncoder {
     private const val TIMEOUT_US = 10_000L
 
     fun encode(frames: List<File>, fps: Int, audio: File?, out: File): EncodeResult {
-        val started = System.currentTimeMillis()
         val first = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             .also { BitmapFactory.decodeFile(frames.first().path, it) }
         if (first.outWidth <= 0) return EncodeResult("can't read ${frames.first().name} as an image")
@@ -34,7 +33,19 @@ object HwEncoder {
             val s = 4096.0 / maxOf(w, h)
             w = (w * s).toInt() and 1.inv(); h = (h * s).toInt() and 1.inv()
         }
+        return encodeStream(w, h, frames.size, fps, audio, out) { pool, i -> pool.submit<Yuv> { toYuv(frames[i], w, h) } }
+    }
 
+    /**
+     * Encodes [count] frames of [w] x [h] (even sizes). [submit] is called in frame order on the
+     * calling thread, a few frames ahead of the encoder, and returns the frame's YUV (usually
+     * converted on [pool]). Lets a GPU renderer feed the encoder without temporary files.
+     */
+    fun encodeStream(
+        w: Int, h: Int, count: Int, fps: Int, audio: File?, out: File,
+        submit: (pool: java.util.concurrent.ExecutorService, index: Int) -> java.util.concurrent.Future<Yuv>,
+    ): EncodeResult {
+        val started = System.currentTimeMillis()
         // Sound first: its samples are small and kept in memory until the muxer starts.
         val sound = try { audio?.let { readAudio(it) } } catch (e: Exception) { return EncodeResult("audio: ${e.message}") }
 
@@ -63,10 +74,7 @@ object HwEncoder {
         val ahead = ArrayDeque<java.util.concurrent.Future<Yuv>>()
         var next = 0
         fun refill() {
-            while (ahead.size < workers + 2 && next < frames.size) {
-                val f = frames[next++]
-                ahead.addLast(pool.submit<Yuv> { toYuv(f, w, h) })
-            }
+            while (ahead.size < workers + 2 && next < count) ahead.addLast(submit(pool, next++))
         }
 
         fun drain(endOfStream: Boolean) {
@@ -100,7 +108,7 @@ object HwEncoder {
         try {
             codec.start()
             refill()
-            for (i in frames.indices) {
+            for (i in 0 until count) {
                 val yuv = ahead.removeFirst().get()
                 refill()
                 var idx: Int
@@ -141,7 +149,7 @@ object HwEncoder {
     }
 
     /** One frame as planar YUV 4:2:0 (BT.601, limited range). */
-    private class Yuv(val w: Int, val h: Int, val y: ByteArray, val u: ByteArray, val v: ByteArray) {
+    class Yuv(val w: Int, val h: Int, val y: ByteArray, val u: ByteArray, val v: ByteArray) {
         /** Copies into the encoder's input image, whatever its plane strides. */
         fun writeTo(image: android.media.Image) {
             val (yP, uP, vP) = image.planes
@@ -159,6 +167,33 @@ object HwEncoder {
                 for (j in 0 until ph) { val o = j * row; val s = j * pw; for (i in 0 until pw) buf.put(o + i * pix, src[s + i]) }
             }
         }
+    }
+
+    /** RGBA bytes as glReadPixels returns them (rows bottom-up) to YUV. Runs on a worker. */
+    fun rgbaToYuv(rgba: ByteArray, w: Int, h: Int): Yuv {
+        val y = ByteArray(w * h)
+        val cw = w / 2; val ch = h / 2
+        val u = ByteArray(cw * ch); val v = ByteArray(cw * ch)
+        for (j in 0 until h) {
+            val src = (h - 1 - j) * w * 4; val dst = j * w
+            for (i in 0 until w) {
+                val o = src + i * 4
+                val r = rgba[o].toInt() and 0xff; val g = rgba[o + 1].toInt() and 0xff; val b = rgba[o + 2].toInt() and 0xff
+                y[dst + i] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte()
+            }
+        }
+        for (j in 0 until ch) {
+            val r0 = (h - 1 - 2 * j) * w * 4; val r1 = (h - 2 - 2 * j) * w * 4
+            for (i in 0 until cw) {
+                val a = r0 + i * 8; val b2 = r1 + i * 8
+                val r = ((rgba[a].toInt() and 0xff) + (rgba[a + 4].toInt() and 0xff) + (rgba[b2].toInt() and 0xff) + (rgba[b2 + 4].toInt() and 0xff)) shr 2
+                val g = ((rgba[a + 1].toInt() and 0xff) + (rgba[a + 5].toInt() and 0xff) + (rgba[b2 + 1].toInt() and 0xff) + (rgba[b2 + 5].toInt() and 0xff)) shr 2
+                val b = ((rgba[a + 2].toInt() and 0xff) + (rgba[a + 6].toInt() and 0xff) + (rgba[b2 + 2].toInt() and 0xff) + (rgba[b2 + 6].toInt() and 0xff)) shr 2
+                u[j * cw + i] = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).toByte()
+                v[j * cw + i] = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).toByte()
+            }
+        }
+        return Yuv(w, h, y, u, v)
     }
 
     /** Decodes a frame (scaled to w x h, transparency on black) and converts it to YUV. Runs on a worker. */
