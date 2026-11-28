@@ -140,6 +140,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var linuxProgress by mutableStateOf<String?>(null); private set
     var linuxInstalled by mutableStateOf(linux.installed); private set
 
+    /** The phone's GPU and hardware encoder for Linux, through the `opencrow` command. */
+    private val renderService = RenderService(linux, { storageReady }, { listOf(projectsRoot, ctx.cacheDir) }) { h, o, secs, fps -> record(h, o, secs, fps) }
+
     // ---------- MCP servers ----------
     private val mcpStore = McpStore(app)
     private val mcp = McpManager(mcpStore, linux) { if (storageReady) File("/storage") else null }
@@ -368,6 +371,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             RecordTools(workspace, ::record) { v -> if (canSee(currentModel)) videoFrameForModel(v, ctx.cacheDir) else null },
             dev.opencrow.agent.EncodeTools(workspace, HwEncoder::encode) { v -> if (canSee(currentModel)) videoFrameForModel(v, ctx.cacheDir) else null },
             if (linux.installed) dev.opencrow.agent.LinuxTools { command, secs, workdir ->
+                renderService.ensureStarted()
                 linux.run(File(projectsRoot, name), if (storageReady) File("/storage") else null, command, secs, workdir)
             } else null,
             mcp.forProject(File(projectsRoot, name)).takeIf { it.isNotEmpty() }?.let { dev.opencrow.agent.McpTools(it) },
@@ -402,7 +406,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             guard = guard,
             approver = approver,
             model = { currentModel },
-            systemPrompt = Agent.defaultSystemPrompt(name, github = github, linux = linux.installed, gpu = linux.installed && linux.gpuEnabled),
+            systemPrompt = Agent.defaultSystemPrompt(name, github = github, linux = linux.installed, gpu = false),
             onUsage = onUsage,
         )
     }

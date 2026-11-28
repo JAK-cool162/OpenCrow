@@ -61,8 +61,12 @@ class LinuxEnv(private val ctx: Context) {
     // virgl_test_server runs as an Android program, so it can use the phone's own EGL/GLES driver.
     // Inside Linux, Mesa's virpipe driver sends OpenGL commands to it over a socket in /tmp.
 
-    /** The APK carries the virgl server (it's built in CI; a build without it just has no GPU option). */
-    val gpuSupported: Boolean get() = virgl.exists()
+    /**
+     * The virgl server ships in the APK, but Alpine's Mesa has no virgl OpenGL driver, so Linux
+     * can't use it yet (Venus + Zink is the possible route). GPU work goes through the app's
+     * render service instead (the `opencrow` command), so this stays off for now.
+     */
+    val gpuSupported: Boolean get() = false && virgl.exists()
 
     var gpuEnabled: Boolean
         get() = gpuSupported && prefs.getBoolean("gpu", false)
@@ -127,12 +131,8 @@ class LinuxEnv(private val ctx: Context) {
             add("/usr/bin/env"); add("-i")
             add("HOME=/root"); add("USER=root"); add("TERM=xterm-256color"); add("LANG=C.UTF-8")
             add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"); add("TMPDIR=/tmp")
-            // GPU: route Mesa's OpenGL to the virgl server. Only when it's actually running,
-            // otherwise programs fall back to Mesa's CPU renderer (llvmpipe) as before.
-            if (gpuEnabled && ensureGpu() == null) {
-                add("GALLIUM_DRIVER=virpipe"); add("LIBGL_ALWAYS_SOFTWARE=1")
-                add("MESA_GL_VERSION_OVERRIDE=4.0"); add("VTEST_SOCKET_NAME=/tmp/.virgl_test")
-            }
+            // Lets the `opencrow` command tell the app which project /workspace is.
+            add("OPENCROW_PROJECT=${project.canonicalPath}")
             add("/bin/sh"); add("-c"); add(command)
         }
         val env = mapOf(

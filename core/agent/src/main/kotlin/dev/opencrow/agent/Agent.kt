@@ -315,6 +315,12 @@ class Agent(
             A real Linux environment is installed: the linux tool runs commands in Alpine Linux as root, with the
             project at /workspace. Install what a task needs with apk (ffmpeg, python3, nodejs npm, git, imagemagick,
             ...); packages stay installed. Prefer it over bash for anything beyond simple file commands.
+            Linux has no GPU, so don't render on the CPU when the phone can do it: the `opencrow` command
+            renders on the GPU and encodes with the hardware encoder (run `opencrow --help`):
+              opencrow render page.html --seconds 13 --fps 30 --out renders/v.mp4   (canvas/WebGL/Three.js, with sound)
+              opencrow shader fx.frag --size 1080x1920 --seconds 5 --out renders/fx.mp4   (GLSL, Shadertoy mainImage ok)
+              opencrow encode 'frames/*.png' --fps 30 --audio sound.wav --out renders/v.mp4   (frames from any script)
+            Rendering records in real time; OpenCrow must stay on screen meanwhile.
         """.trimIndent() + (if (gpu) "\n" + """
             OpenGL in Linux runs on the phone's GPU (Mesa's virpipe driver to a virgl server; already set up in the
             environment). Install mesa-dri-gallium plus mesa-egl or mesa-gl. Render headless with EGL surfaceless

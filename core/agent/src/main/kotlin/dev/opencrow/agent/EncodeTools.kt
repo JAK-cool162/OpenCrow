@@ -66,16 +66,12 @@ class EncodeTools(
     internal fun listFrames(pattern: String): List<File> {
         val p = linuxPath(pattern)
         val direct = runCatching { workspace.resolve(p) }.getOrNull()
-        val (dir, glob) = if (direct != null && direct.isDirectory) direct to "*" else {
-            val slash = p.lastIndexOf('/')
-            val d = if (slash < 0) "." else p.substring(0, slash).ifEmpty { "/" }
-            workspace.resolve(d) to p.substring(slash + 1)
-        }
+        if (direct != null && direct.isDirectory) return FrameFiles.list(direct, "*")
+        val slash = p.lastIndexOf('/')
+        val d = if (slash < 0) "." else p.substring(0, slash).ifEmpty { "/" }
+        val dir = workspace.resolve(d)
         if (!dir.isDirectory) throw IllegalArgumentException("folder ${workspace.display(dir)} not found")
-        val matcher = FileSystems.getDefault().getPathMatcher("glob:$glob")
-        return dir.listFiles().orEmpty()
-            .filter { it.isFile && it.extension.lowercase() in IMAGE_EXT && matcher.matches(it.toPath().fileName) }
-            .sortedWith(compareBy(NaturalOrder) { it.name })
+        return FrameFiles.list(dir, p.substring(slash + 1))
     }
 
     /** Linux sees the project at /workspace; map those paths back to the project. */
@@ -85,7 +81,26 @@ class EncodeTools(
         else -> p
     }
 
-    /** frame_2 before frame_10, whether or not the numbers are zero-padded. */
+    companion object {
+        private val DEF: JsonObject by lazy {
+            AgentJson.parseToJsonElement(
+                """{"type":"function","function":{"name":"encode_video","description":"Encode numbered image frames into an MP4 (H.264) with the phone's hardware video encoder, optionally adding a sound track. Far faster than ffmpeg inside Linux (CPU only): render frames with any script, then call this instead of encoding with ffmpeg. All frames should be the same size.","parameters":{"type":"object","properties":{"frames":{"type":"string","description":"Glob for the frames, e.g. renders/frames/frame_*.png (PNG, JPEG or WebP), or a folder of frames. Sorted by name, numbers in natural order. /workspace/... paths work too."},"fps":{"type":"integer","description":"Frames per second (default 30)."},"audio":{"type":"string","description":"Optional sound track: WAV (16-bit PCM) or AAC (.m4a/.aac/.mp4). Convert other formats to WAV first."},"out":{"type":"string","description":"Output .mp4 path, e.g. renders/fight.mp4."}},"required":["frames","out"]}}}"""
+            ).jsonObject
+        }
+    }
+}
+
+/** Image frames in a folder matching a glob, in natural name order (frame_2 before frame_10). */
+object FrameFiles {
+    private val IMAGE_EXT = setOf("png", "jpg", "jpeg", "webp")
+
+    fun list(dir: File, glob: String): List<File> {
+        val matcher = FileSystems.getDefault().getPathMatcher("glob:$glob")
+        return dir.listFiles().orEmpty()
+            .filter { it.isFile && it.extension.lowercase() in IMAGE_EXT && matcher.matches(it.toPath().fileName) }
+            .sortedWith(compareBy(NaturalOrder) { it.name })
+    }
+
     private object NaturalOrder : Comparator<String> {
         private val parts = Regex("\\d+|\\D+")
         override fun compare(a: String, b: String): Int {
@@ -99,15 +114,6 @@ class EncodeTools(
                 if (c != 0) return c
             }
             return x.size.compareTo(y.size)
-        }
-    }
-
-    companion object {
-        private val IMAGE_EXT = setOf("png", "jpg", "jpeg", "webp")
-        private val DEF: JsonObject by lazy {
-            AgentJson.parseToJsonElement(
-                """{"type":"function","function":{"name":"encode_video","description":"Encode numbered image frames into an MP4 (H.264) with the phone's hardware video encoder, optionally adding a sound track. Far faster than ffmpeg inside Linux (CPU only): render frames with any script, then call this instead of encoding with ffmpeg. All frames should be the same size.","parameters":{"type":"object","properties":{"frames":{"type":"string","description":"Glob for the frames, e.g. renders/frames/frame_*.png (PNG, JPEG or WebP), or a folder of frames. Sorted by name, numbers in natural order. /workspace/... paths work too."},"fps":{"type":"integer","description":"Frames per second (default 30)."},"audio":{"type":"string","description":"Optional sound track: WAV (16-bit PCM) or AAC (.m4a/.aac/.mp4). Convert other formats to WAV first."},"out":{"type":"string","description":"Output .mp4 path, e.g. renders/fight.mp4."}},"required":["frames","out"]}}}"""
-            ).jsonObject
         }
     }
 }
