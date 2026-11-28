@@ -88,6 +88,13 @@ class DisplayManager(
         if (process != null && System.currentTimeMillis() - lastUse > IDLE_MS) stop()
     }
 
+    /** XFCE's log when it failed to start (it fell back to Openbox), else null. */
+    fun desktopProblem(): String? = runCatching {
+        val log = File(linux.rootfs, "tmp/oc-desktop.log").takeIf { it.exists() }?.readText() ?: return null
+        if (!log.contains("desktop exited")) null
+        else log.lines().filter { it.isNotBlank() && !it.contains("xkbcomp") && !it.startsWith(">") }.takeLast(8).joinToString("\n")
+    }.getOrNull()
+
     override fun size(): Pair<Int, Int>? = client?.takeIf { it.connected }?.let { it.width to it.height }
 
     override fun launch(command: String): String? {
@@ -133,14 +140,20 @@ class DisplayManager(
 
     private fun session(w: Int, h: Int, xfce: Boolean): String {
         val d = '$'
-        val desktopCmd = if (xfce) "dbus-launch --exit-with-session xfce4-session" else "openbox"
+        // XFCE needs D-Bus (with a machine id) and a runtime dir; if it exits, fall back to Openbox
+        // and leave its log where the Screen can show it.
+        val desktopCmd = if (xfce) {
+            "( dbus-uuidgen --ensure 2>/dev/null; mkdir -p /tmp/runtime-root; chmod 700 /tmp/runtime-root; " +
+                "export XDG_RUNTIME_DIR=/tmp/runtime-root; dbus-launch --exit-with-session startxfce4 >/tmp/oc-desktop.log 2>&1; " +
+                "echo \"desktop exited (code ${d}?)\" >>/tmp/oc-desktop.log; openbox >>/tmp/oc-openbox.log 2>&1 )"
+        } else "( rm -f /tmp/oc-desktop.log; openbox >/tmp/oc-openbox.log 2>&1 )"
         return """
             rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/.oc-launch; mkdir -p /tmp/.X11-unix; mkfifo /tmp/.oc-launch
             Xvfb :1 -screen 0 ${w}x${h}x24 -nolisten tcp -ac >/tmp/oc-xvfb.log 2>&1 &
             export DISPLAY=:1
             i=0; while [ ! -e /tmp/.X11-unix/X1 ] && [ ${d}i -lt 100 ]; do sleep 0.1; i=${d}((i+1)); done
             xsetroot -solid '#1e2228' 2>/dev/null
-            $desktopCmd >/tmp/oc-desktop.log 2>&1 &
+            $desktopCmd &
             x11vnc -display :1 -localhost -rfbport $PORT -forever -shared -nopw -noshm -noxdamage >/tmp/oc-vnc.log 2>&1 &
             while true; do if read -r cmd < /tmp/.oc-launch; then (cd /workspace && sh -c "${d}cmd") >>/tmp/oc-launch.log 2>&1 & fi; done
         """.trimIndent()

@@ -106,6 +106,11 @@ fun DisplayScreen(vm: MainViewModel) {
         return ((p.x - ox) / s).toInt().coerceIn(0, img.width - 1) to ((p.y - oy) / s).toInt().coerceIn(0, img.height - 1)
     }
 
+    // If XFCE failed and the screen fell back to Openbox, say why.
+    var desktopProblem by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(connected) {
+        if (connected) repeat(20) { delay(1500); desktopProblem = withContext(Dispatchers.IO) { display.desktopProblem() }; if (desktopProblem != null) return@LaunchedEffect }
+    }
     var keyboard by remember { mutableStateOf(false) }
     var ctrl by remember { mutableStateOf(false) }
     var alt by remember { mutableStateOf(false) }
@@ -169,6 +174,13 @@ fun DisplayScreen(vm: MainViewModel) {
                     Modifier.padding(24.dp), color = if (error != null) Color(0xFFF25A5A) else Color(0xFFADB2B8), fontSize = 14.sp,
                 )
             }
+        }
+        desktopProblem?.let {
+            Text(
+                "XFCE didn't start, so this is the light desktop instead. XFCE said:\n$it",
+                Modifier.fillMaxWidth().background(Color(0xFF2A1A1A)).padding(10.dp).clickable { desktopProblem = null },
+                color = Color(0xFFF2A0A0), fontSize = 11.sp, maxLines = 10,
+            )
         }
         if (keyboard) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
