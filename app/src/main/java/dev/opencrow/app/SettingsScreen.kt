@@ -377,6 +377,22 @@ private fun MiscTab(vm: MainViewModel) {
         )
         savedNote?.let { Text(it, color = MaterialTheme.success) }
     }
+    Section("Keep awake") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                Text("Keep working with the screen off", fontWeight = FontWeight.Medium)
+                Text(
+                    "Like Termux's wakelock: holds the CPU and Wi-Fi awake, even between tasks, so long renders and Linux jobs don't pause. Uses more battery; release it from here or the notification.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(vm.keepAwake, { vm.changeKeepAwake(it) })
+        }
+        if (vm.keepAwake && vm.perms[Perm.Battery] != true) Text(
+            "Also allow \"Run in background\" below, or the phone may still stop OpenCrow.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+        )
+    }
     Section("Approvals") {
         ToggleRow(
             "Full access",

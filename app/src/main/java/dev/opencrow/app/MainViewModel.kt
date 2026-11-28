@@ -154,6 +154,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- the Linux virtual screen ----------
     /** "Installing the screen…" etc. while it starts, else null. */
     var displayStatus by mutableStateOf<String?>(null); private set
+
+    /** Termux-style wakelock that stays on between tasks (Settings > Misc > Keep awake). */
+    var keepAwake by mutableStateOf(AgentService.keepAwake(app)); private set
+    fun changeKeepAwake(on: Boolean) { AgentService.setKeepAwake(ctx, on); keepAwake = on }
+    init { if (keepAwake) AgentService.setKeepAwake(app, true) }
     val display = DisplayManager(app, linux, { File(projectsRoot, project ?: "scratch").apply { mkdirs() } }, { if (storageReady) File("/storage") else null }) { s ->
         viewModelScope.launch(Dispatchers.Main) { displayStatus = s }
     }
