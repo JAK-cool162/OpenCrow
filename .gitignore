@@ -1,0 +1,17 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/
+*.apk
+*.aab
+*.keystore
+*.jks
+.env
+!app/debug.keystore
+
+# Built in CI by third_party/virgl/build.sh
+app/src/main/jniLibs/

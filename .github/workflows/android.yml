@@ -1,0 +1,76 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Builds only run on the working branch, which isn't the default branch, so the
+      # action's default (save the cache only on the default branch) never saved anything.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      # GPU bridge for the Linux environment (virgl server, built with the NDK). Cached by its
+      # sources; if it fails the app still builds, just without the GPU option.
+      - uses: actions/cache@v4
+        id: virgl-cache
+        with:
+          path: app/src/main/jniLibs/arm64-v8a/libvirgl*.so
+          key: virgl-${{ hashFiles('third_party/virgl/**') }}
+
+      - name: Build GPU bridge (virgl)
+        if: steps.virgl-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          pip install --quiet meson==1.12.1 ninja
+          third_party/virgl/build.sh app/src/main/jniLibs/arm64-v8a
+
+            # One Gradle run: core tests plus the debug APK. Plain `test` also compiled the
+      # app's unused release variant.
+      - name: Test core and build APK
+        run: ./gradlew --no-daemon --build-cache :core:cost:test :core:agent:test :app:assembleDebug
+
+      - name: Name the APK
+        id: apk
+        run: |
+          code=$((GITHUB_RUN_NUMBER + 100))
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/debug/app-debug.apk "OpenCrow-0.3.$code.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opencrow-apk
+          path: OpenCrow-*.apk
+          if-no-files-found: error
+
+      # The app's updater reads the latest release; the tag carries the versionCode.
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ steps.apk.outputs.code }}
+          target_commitish: ${{ github.sha }}
+          name: OpenCrow 0.3.${{ steps.apk.outputs.code }}
+          body: ${{ github.event.head_commit.message }}
+          files: OpenCrow-*.apk
+          make_latest: "true"
