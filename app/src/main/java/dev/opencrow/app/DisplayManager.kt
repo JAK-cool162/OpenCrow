@@ -18,7 +18,7 @@ import kotlin.concurrent.thread
  * stops after [IDLE_MS] without use.
  */
 class DisplayManager(
-    ctx: Context,
+    private val ctx: Context,
     private val linux: LinuxEnv,
     private val project: () -> File,
     private val storage: () -> File?,
@@ -41,10 +41,22 @@ class DisplayManager(
         get() = prefs.getString("desktop", "openbox") ?: "openbox"
         set(v) { prefs.edit().putString("desktop", v).apply(); stop() }
 
+    /** Trackpad-style mouse (drag moves the cursor) instead of touch (tap where you click). */
+    var trackpad: Boolean
+        get() = prefs.getBoolean("trackpad", false)
+        set(v) { prefs.edit().putBoolean("trackpad", v).apply() }
+
     val xfceInstalled: Boolean get() = File(linux.rootfs, "usr/bin/xfce4-session").exists()
     val running: Boolean get() = process?.isAlive == true && client?.connected == true
 
     fun touch() { lastUse = System.currentTimeMillis() }
+
+    /** The phone's own screen size (landscape, even numbers): the sharpest choice. */
+    fun phoneResolution(): String {
+        val m = ctx.resources.displayMetrics
+        val w = maxOf(m.widthPixels, m.heightPixels) and 1.inv(); val h = minOf(m.widthPixels, m.heightPixels) and 1.inv()
+        return "${w}x$h"
+    }
 
     @Synchronized
     override fun start(): String? {

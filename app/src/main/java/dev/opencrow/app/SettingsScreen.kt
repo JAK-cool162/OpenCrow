@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -730,11 +731,16 @@ private fun ScreenSection(vm: MainViewModel) {
     )
     Button(onClick = { vm.screen = Screen.Display }) { Text("Open screen") }
     Text("Size", style = MaterialTheme.typography.labelLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf("1280x720" to "Wide", "1920x1080" to "Full HD", "720x1280" to "Tall").forEach { (r, label) ->
+    val phone = remember { vm.display.phoneResolution() }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("1280x720" to "720p", "1920x1080" to "1080p", phone to "Phone (${phone.substringBefore('x')}p wide)", "720x1280" to "Tall").distinctBy { it.first }.forEach { (r, label) ->
             androidx.compose.material3.FilterChip(vm.screenResolution == r, { vm.changeScreenResolution(r) }, label = { Text(label) })
         }
     }
+    Text(
+        "Higher sizes are sharper; pinch to zoom in the Screen. Big sizes draw a little slower.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     Text("Desktop", style = MaterialTheme.typography.labelLarge)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         androidx.compose.material3.FilterChip(vm.screenDesktop == "openbox", { vm.changeScreenDesktop("openbox") }, label = { Text("Light (Openbox)") })
