@@ -756,7 +756,13 @@ private fun ToolRow(vm: MainViewModel, call: ToolCall, result: String?, images: 
                     "write_file", "write" -> a?.s("content")?.let { CodeBlock((a.s("path") ?: a.s("file_path"))?.substringAfterLast('.') ?: "", it.take(6000)) }
                     "edit_file", "edit" -> MonoBox("- ${a?.s("old_string")}\n+ ${a?.s("new_string")}")
                     "apply_patch" -> CodeBlock("patch", a?.s("input").orEmpty().take(8000))
-                    "run_shell", "bash", "linux" -> MonoBox("$ ${a?.s("command")}\n\n${result ?: if (running) vm.liveOutput.takeLast(3000) else ""}", follow = running)
+                    "run_shell", "bash", "linux" -> {
+                        val cmd = a?.s("command").orEmpty()
+                        // Piped into tail/head: nothing shows until the command ends. Say so instead of looking stuck.
+                        val held = running && vm.liveOutput.isEmpty() && Regex("\\|\\s*(tail|head)\\b").containsMatchIn(cmd)
+                        val live = if (held) "(still running; output is piped into ${Regex("\\|\\s*(tail|head)").find(cmd)?.groupValues?.get(1)}, so it appears when the command finishes)" else vm.liveOutput.takeLast(3000)
+                        MonoBox("$ $cmd\n\n${result ?: if (running) live else ""}", follow = running)
+                    }
                     else -> Unit
                 }
                 if (call.function.name !in setOf("run_shell", "bash", "linux")) result?.let { MonoBox(it) }
