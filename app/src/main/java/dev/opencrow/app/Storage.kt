@@ -60,6 +60,20 @@ class KeyVault(context: Context, private val entry: String = KEY) {
     }
 }
 
+/** DeepSeek's thinking levels in the order shown, with a one-line explanation each. */
+object Thinking {
+    class Level(val id: String, val label: String, val blurb: String)
+
+    val levels = listOf(
+        Level("off", "Off", "No thinking: cheapest and fastest, weaker on hard tasks."),
+        Level("low", "Low", "Thinks briefly: fewer output tokens, cheaper."),
+        Level("high", "High", "Thinks fully before acting: best results (DeepSeek's default)."),
+        Level("max", "Max", "Thinks as long as it can: for the hardest problems, and the most output tokens."),
+    )
+
+    fun of(id: String): Level = levels.firstOrNull { it.id == id } ?: levels[2]
+}
+
 data class AppSettings(
     val model: String = DeepSeekPricing.FLASH,
     val limitUsd: Double = 1.0,
@@ -67,7 +81,7 @@ data class AppSettings(
     val autoApproveWrites: Boolean = true,
     /** Let the agent reach /storage (phone storage, USB drives). Needs the all-files permission too. */
     val storageAccess: Boolean = false,
-    /** Thinking level sent to DeepSeek: "high" (DeepSeek's and DSH's default), "low" or "off". */
+    /** Thinking level sent to DeepSeek, one of [Thinking.levels]. "high" is DeepSeek's default. */
     val thinking: String = "high",
     /** Never ask before any action (DSH's danger-full-access). */
     val fullAccess: Boolean = false,

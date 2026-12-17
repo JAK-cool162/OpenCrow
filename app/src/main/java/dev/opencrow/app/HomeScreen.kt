@@ -1031,7 +1031,7 @@ private fun Composer(vm: MainViewModel) {
             ) {
                 Text(if (vm.settings.router) "Auto" else ModelIds.short(vm.settings.model), fontSize = 13.sp, color = Ds.labelPrimary, fontWeight = FontWeight.Medium)
                 if (!vm.settings.router && ModelIds.isDeepSeek(vm.settings.model)) Text(
-                    "  " + when (vm.settings.thinking) { "off" -> "No thinking"; "low" -> "Think low"; else -> "Think high" },
+                    "  " + if (vm.settings.thinking == "off") "No thinking" else "Think " + Thinking.of(vm.settings.thinking).label.lowercase(),
                     fontSize = 13.sp, color = Ds.labelTertiary,
                 )
                 Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.padding(start = 2.dp).size(16.dp), tint = Ds.labelTertiary)
@@ -1186,14 +1186,9 @@ private fun ModelSheet(vm: MainViewModel, onDismiss: () -> Unit) {
             )
             Spacer(Modifier.height(6.dp))
             if (ModelIds.isDeepSeek(vm.settings.model)) Text("Thinking", fontSize = 13.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp))
-            val levels = listOf("high" to "High", "low" to "Low", "off" to "Off")
-            if (ModelIds.isDeepSeek(vm.settings.model)) Segmented(levels.map { it.second }, levels.indexOfFirst { it.first == vm.settings.thinking }.coerceAtLeast(0)) { vm.setThinking(levels[it].first) }
+            if (ModelIds.isDeepSeek(vm.settings.model)) Segmented(Thinking.levels.map { it.label }, Thinking.levels.indexOf(Thinking.of(vm.settings.thinking))) { vm.setThinking(Thinking.levels[it].id) }
             Text(
-                when (vm.settings.thinking) {
-                    "off" -> "No thinking: cheapest and fastest, weaker on hard tasks."
-                    "low" -> "Thinks briefly: fewer output tokens, cheaper."
-                    else -> "Thinks fully before acting: best results (DeepSeek's default)."
-                },
+                Thinking.of(vm.settings.thinking).blurb,
                 fontSize = 13.sp, color = Ds.labelTertiary, modifier = Modifier.padding(start = 4.dp),
             )
             Text(

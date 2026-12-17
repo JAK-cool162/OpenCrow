@@ -109,10 +109,8 @@ private fun ModelsTab(vm: MainViewModel) {
         Text("Switching model starts the next message with a cold cache.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (ModelIds.isDeepSeek(s.model)) Section("Thinking (DeepSeek)") {
-        Segmented(listOf("High", "Low", "Off"), listOf("high", "low", "off").indexOf(s.thinking).coerceAtLeast(0)) {
-            vm.setThinking(listOf("high", "low", "off")[it])
-        }
-        Text("Thinking is billed as output. Low or Off makes simple tasks cheaper.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Segmented(Thinking.levels.map { it.label }, Thinking.levels.indexOf(Thinking.of(s.thinking))) { vm.setThinking(Thinking.levels[it].id) }
+        Text(Thinking.of(s.thinking).blurb + " Thinking is billed as output.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Section("Auto router") {
         ToggleRow(
