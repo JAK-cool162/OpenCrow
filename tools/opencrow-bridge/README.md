@@ -24,7 +24,7 @@ $env:DEEPSEEK_API_KEY="sk-..."; node opencrow-bridge.js --cwd C:\work\myproject 
 
 - `--lan` listens on the PC's Wi-Fi address (phone on the same network). `--tailscale` uses the Tailscale address (works from anywhere).
   Without either it only listens on the PC itself.
-- It prints an **address** and a **token**. In OpenCrow: Settings > Remote (DSH), enter them.
+- It prints an **address**, a **token** and a **pair link**. In OpenCrow: Settings > Misc > Your PC (DeepSeek Harness), paste the pair link (or the address and token) and tap Connect. The PC then appears under Projects in the side menu.
 - The token is saved in `~/.opencrow-bridge/token`, so pairing survives restarts. `--new-token` replaces it.
 
 ## Safety
