@@ -205,3 +205,25 @@ class RemoteTranscript {
     fun callFor(callId: String?): ToolCall? =
         messages.asReversed().firstNotNullOfOrNull { m -> m.toolCalls?.firstOrNull { it.id == callId } }
 }
+
+/** What the bridge prints: `opencrow-remote://host:port/?token=…&tls=0`, or just an address (with the token typed separately). */
+object RemotePairing {
+    data class Pair(val baseUrl: String, val token: String?)
+
+    fun parse(text: String): Pair? {
+        val t = text.trim()
+        if (t.isEmpty() || t.any { it.isWhitespace() }) return null
+        if (t.startsWith("opencrow-remote://")) {
+            val u = runCatching { java.net.URI(t) }.getOrNull() ?: return null
+            val host = u.host ?: return null
+            val q = u.rawQuery.orEmpty().split('&').mapNotNull { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") } }.toMap()
+            val scheme = if (q["tls"] == "1") "https" else "http"
+            val port = if (u.port > 0) ":${u.port}" else ""
+            return Pair("$scheme://$host$port", q["token"]?.ifBlank { null })
+        }
+        val withScheme = if (t.contains("://")) t else "http://$t"
+        val u = runCatching { java.net.URI(withScheme) }.getOrNull() ?: return null
+        if (u.host == null || u.scheme !in listOf("http", "https")) return null
+        return Pair(withScheme.trimEnd('/'), null)
+    }
+}

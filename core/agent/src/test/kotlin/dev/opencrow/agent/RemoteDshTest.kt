@@ -116,4 +116,13 @@ class RemoteDshTest {
         release.complete(Unit)
         assertNotNull(seen) // reached without hanging
     }
+
+    @Test fun pairingAcceptsTheBridgeLinkOrABareAddress() {
+        assertEquals(RemotePairing.Pair("http://100.64.0.5:8787", "ab12"), RemotePairing.parse("opencrow-remote://100.64.0.5:8787/?token=ab12&tls=0"))
+        assertEquals(RemotePairing.Pair("https://pc.example.com:443", "x"), RemotePairing.parse("opencrow-remote://pc.example.com:443/?token=x&tls=1"))
+        assertEquals(RemotePairing.Pair("http://192.168.1.4:8787", null), RemotePairing.parse("192.168.1.4:8787"))
+        assertEquals(RemotePairing.Pair("https://pc.local", null), RemotePairing.parse("https://pc.local/"))
+        assertEquals(null, RemotePairing.parse("not an address"))
+        assertEquals(null, RemotePairing.parse(""))
+    }
 }

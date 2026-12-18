@@ -142,9 +142,9 @@ fun HomeScreen(vm: MainViewModel) {
             } else {
                 ChatList(vm, Modifier.weight(1f))
                 StatusLine(vm)
-                if (!vm.running && vm.messages.none { it.role == "user" }) ModeToggle(vm)
+                if (!vm.onPc && !vm.running && vm.messages.none { it.role == "user" }) ModeToggle(vm)
                 Composer(vm)
-                StatsRow(vm)
+                if (!vm.onPc) StatsRow(vm)
             }
         }
     }
@@ -166,8 +166,10 @@ private fun TopBar(vm: MainViewModel, onMenu: () -> Unit, onNewChat: () -> Unit)
             vm.project?.let { Text(it, fontSize = 12.sp, color = Ds.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (vm.project != null) {
-            if (vm.linuxInstalled) IconButton(onClick = { vm.screen = Screen.Display }) { MonitorGlyph(Ds.labelPrimary) }
-            IconButton(onClick = { vm.screen = Screen.Files }) { Icon(Icons.AutoMirrored.Outlined.List, "Files", tint = Ds.labelPrimary) }
+            if (!vm.onPc) {
+                if (vm.linuxInstalled) IconButton(onClick = { vm.screen = Screen.Display }) { MonitorGlyph(Ds.labelPrimary) }
+                IconButton(onClick = { vm.screen = Screen.Files }) { Icon(Icons.AutoMirrored.Outlined.List, "Files", tint = Ds.labelPrimary) }
+            }
             val canNew = !vm.running && vm.messages.any { it.role == "user" }
             IconButton(onClick = onNewChat, enabled = canNew) {
                 Icon(Icons.Outlined.Edit, "New chat", tint = if (canNew) Ds.labelPrimary else Ds.labelCaption)
@@ -246,21 +248,24 @@ private fun DrawerContent(vm: MainViewModel, close: () -> Unit) {
                     vm.project?.let { p ->
                         item { Text(p, Modifier.padding(start = 10.dp, bottom = 4.dp), fontSize = 12.sp, color = Ds.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
-                    if (vm.chats.isEmpty()) item { EmptyNote(if (vm.project == null) "Create a project first." else "No chats yet.") }
+                    if (vm.chats.isEmpty()) item { EmptyNote(if (vm.project == null) "Create a project first." else if (vm.onPc) "No chats on the PC yet." else "No chats yet.") }
                     items(vm.chats, key = { it.id }) { c ->
                         DrawerRow(
                             title = c.title ?: if (c.id == vm.chatId) "New chat" else "Untitled chat",
                             subtitle = ago(c.updated),
                             selected = c.id == vm.chatId,
                             onClick = { vm.openChat(c.id); close() },
-                            onDelete = { deletingChat = c },
+                            onDelete = if (vm.onPc) null else ({ deletingChat = c }),
                         )
                     }
                 } else {
-                    if (vm.projects.isEmpty()) item { EmptyNote("Your projects appear here.") }
+                    if (vm.pcAddress != null) item {
+                        DrawerRow(title = vm.pcName, subtitle = "DeepSeek Harness on your PC", selected = vm.onPc, onClick = { vm.openPc(); tab = 0 }, onDelete = null)
+                    }
+                    if (vm.projects.isEmpty() && vm.pcAddress == null) item { EmptyNote("Your projects appear here.") }
                     items(vm.projects, key = { it }) { p ->
                         DrawerRow(
-                            title = p, subtitle = null, selected = p == vm.project,
+                            title = p, subtitle = null, selected = !vm.onPc && p == vm.project,
                             onClick = { vm.openProject(p); tab = 0 },
                             onDelete = { deletingProject = p },
                         )
@@ -316,7 +321,7 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-private fun DrawerRow(title: String, subtitle: String?, selected: Boolean, onClick: () -> Unit, onDelete: () -> Unit) {
+private fun DrawerRow(title: String, subtitle: String?, selected: Boolean, onClick: () -> Unit, onDelete: (() -> Unit)?) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(12.dp))
             .background(if (selected) Ds.layer2 else Color.Transparent)
@@ -327,7 +332,8 @@ private fun DrawerRow(title: String, subtitle: String?, selected: Boolean, onCli
             Text(title, fontSize = 15.sp, color = if (selected) Ds.labelPrimary else Ds.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             subtitle?.let { Text(it, fontSize = 12.sp, color = Ds.labelCaption) }
         }
-        IconButton(onClick = onDelete, Modifier.size(40.dp)) { Icon(Icons.Outlined.Delete, "Delete", Modifier.size(17.dp), tint = Ds.labelCaption) }
+        if (onDelete != null) IconButton(onClick = onDelete, Modifier.size(40.dp)) { Icon(Icons.Outlined.Delete, "Delete", Modifier.size(17.dp), tint = Ds.labelCaption) }
+        else Spacer(Modifier.width(12.dp))
     }
 }
 
@@ -1030,9 +1036,9 @@ private fun Composer(vm: MainViewModel) {
                     .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(if (vm.settings.router) "Auto" else ModelIds.short(vm.settings.model), fontSize = 13.sp, color = Ds.labelPrimary, fontWeight = FontWeight.Medium)
-                if (!vm.settings.router && ModelIds.isDeepSeek(vm.settings.model)) Text(
-                    "  " + if (vm.settings.thinking == "off") "No thinking" else "Think " + Thinking.of(vm.settings.thinking).label.lowercase(),
+                Text(if (vm.onPc) "PC" else if (vm.settings.router) "Auto" else ModelIds.short(vm.settings.model), fontSize = 13.sp, color = Ds.labelPrimary, fontWeight = FontWeight.Medium)
+                if (vm.onPc || (!vm.settings.router && ModelIds.isDeepSeek(vm.settings.model))) Text(
+                    "  " + if (vm.thinking == "off") "No thinking" else "Think " + Thinking.of(vm.thinking).label.lowercase(),
                     fontSize = 13.sp, color = Ds.labelTertiary,
                 )
                 Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.padding(start = 2.dp).size(16.dp), tint = Ds.labelTertiary)
@@ -1161,12 +1167,15 @@ private fun PriceLine(label: String, tokens: Long, price: String) {
 private fun ModelSheet(vm: MainViewModel, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Ds.layer1, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Model", fontSize = 13.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (vm.onPc) Text(
+                "Running on your PC with DeepSeek Harness" + (if (vm.pcModel.isNotBlank()) " (${vm.pcModel})" else "") + ". The model is chosen there.",
+                fontSize = 13.sp, color = Ds.labelTertiary, modifier = Modifier.padding(start = 4.dp),
+            ) else Text("Model", fontSize = 13.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp))
+            if (!vm.onPc) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ChoiceCard("Flash", "Cheapest. Good for most work.", vm.settings.model == DeepSeekPricing.FLASH, Modifier.weight(1f)) { vm.setModel(DeepSeekPricing.FLASH) }
                 ChoiceCard("V4 Pro", "Smarter, about 4× the price.", vm.settings.model == DeepSeekPricing.PRO, Modifier.weight(1f)) { vm.setModel(DeepSeekPricing.PRO) }
             }
-            val others = vm.allModels.filter { !ModelIds.isDeepSeek(it) }
+            val others = if (vm.onPc) emptyList() else vm.allModels.filter { !ModelIds.isDeepSeek(it) }
             if (others.isNotEmpty()) {
                 Text("Other providers", fontSize = 13.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
                 Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
@@ -1181,15 +1190,15 @@ private fun ModelSheet(vm: MainViewModel, onDismiss: () -> Unit) {
                     }
                 }
             }
-            if (vm.settings.router) Text(
+            if (!vm.onPc && vm.settings.router) Text(
                 "Auto router is on: it chooses between your fast and smart models per message (Settings > Models).",
                 fontSize = 12.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp),
             )
             Spacer(Modifier.height(6.dp))
-            if (ModelIds.isDeepSeek(vm.settings.model)) Text("Thinking", fontSize = 13.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp))
-            if (ModelIds.isDeepSeek(vm.settings.model)) Segmented(Thinking.levels.map { it.label }, Thinking.levels.indexOf(Thinking.of(vm.settings.thinking))) { vm.setThinking(Thinking.levels[it].id) }
+            if (vm.onPc || ModelIds.isDeepSeek(vm.settings.model)) Text("Thinking", fontSize = 13.sp, color = Ds.labelCaption, modifier = Modifier.padding(start = 4.dp))
+            if (vm.onPc || ModelIds.isDeepSeek(vm.settings.model)) Segmented(Thinking.levels.map { it.label }, Thinking.levels.indexOf(Thinking.of(vm.thinking))) { vm.setThinking(Thinking.levels[it].id) }
             Text(
-                Thinking.of(vm.settings.thinking).blurb,
+                Thinking.of(vm.thinking).blurb,
                 fontSize = 13.sp, color = Ds.labelTertiary, modifier = Modifier.padding(start = 4.dp),
             )
             Text(
@@ -1220,6 +1229,7 @@ private fun ApprovalDialog(vm: MainViewModel, p: PendingApproval) {
     var always by remember { mutableStateOf(false) }
     val a = args(p.call)
     val isShell = p.call.function.name in setOf("run_shell", "bash", "linux")
+    val canAlways = isShell && !vm.onPc
     val title = when {
         isShell -> "Run this command?"
         p.call.function.name == "github_push" -> "Push to GitHub?"
@@ -1254,8 +1264,9 @@ private fun ApprovalDialog(vm: MainViewModel, p: PendingApproval) {
         title = { Text(title, fontSize = 18.sp) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                p.note?.let { Text(it, fontSize = 13.sp, color = Ds.labelSecondary) }
                 MonoBox(body)
-                if (isShell) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.quietClick { always = !always }) {
+                if (canAlways) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.quietClick { always = !always }) {
                     Checkbox(always, { always = it })
                     Text("Don't ask again for commands", fontSize = 14.sp, color = Ds.labelSecondary)
                 }

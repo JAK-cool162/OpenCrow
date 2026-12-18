@@ -391,6 +391,7 @@ private fun MiscTab(vm: MainViewModel) {
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
         )
     }
+    Section("Your PC (DeepSeek Harness)") { PcSection(vm) }
     Section("Approvals") {
         ToggleRow(
             "Full access",
@@ -676,6 +677,42 @@ private fun GitHubSetup(vm: MainViewModel) {
         Spacer(Modifier.padding(4.dp))
         Button(onClick = { err = vm.saveGitHubClientId(id) }, enabled = id.isNotBlank()) { Text("Save") }
     }
+}
+
+/** Pair with the OpenCrow bridge (tools/opencrow-bridge) running next to DeepSeek Harness on a PC or server. */
+@Composable
+private fun PcSection(vm: MainViewModel) {
+    var address by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    if (vm.pcAddress != null) {
+        Text("Paired with ${vm.pcName}", style = MaterialTheme.typography.bodyMedium)
+        Text(vm.pcAddress.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { vm.openPc(); vm.screen = Screen.Chat }, enabled = !vm.running) { Text("Open") }
+            OutlinedButton(onClick = { vm.forgetPc() }, enabled = !(vm.running && vm.onPc)) { Text("Forget this PC") }
+        }
+    } else {
+        Text(
+            "Run DeepSeek Harness on your PC or a server and use OpenCrow as its phone screen. " +
+                "On the PC run: node opencrow-bridge.js (from tools/opencrow-bridge in the repo), then paste what it prints here.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            address, { address = it }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text("Pair link or address") }, placeholder = { Text("opencrow-remote://… or 192.168.1.5:8787") }, shape = RoundedCornerShape(14.dp),
+        )
+        OutlinedTextField(
+            token, { token = it }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text("Token (not needed with a pair link)") }, shape = RoundedCornerShape(14.dp),
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+        )
+        Button(onClick = { vm.connectPc(address, token) }, enabled = address.isNotBlank() && vm.pcStatus != "Connecting…") { Text("Connect") }
+    }
+    vm.pcStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.endsWith("…")) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error) }
+    Text(
+        "The token is a remote shell on that PC. Only use it over Tailscale, your own Wi-Fi, or HTTPS.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

@@ -22,6 +22,12 @@ import dev.opencrow.agent.WebTools
 import dev.opencrow.agent.ChatMessage
 import dev.opencrow.agent.ConversationStore
 import dev.opencrow.agent.DeepSeekClient
+import dev.opencrow.agent.FunctionCall
+import dev.opencrow.agent.RemoteDshClient
+import dev.opencrow.agent.RemoteEvent
+import dev.opencrow.agent.RemoteException
+import dev.opencrow.agent.RemotePairing
+import dev.opencrow.agent.RemoteTranscript
 import dev.opencrow.agent.ToolCall
 import dev.opencrow.agent.Workspace
 import dev.opencrow.cost.BudgetGuard
@@ -31,6 +37,7 @@ import dev.opencrow.cost.DeepSeekPricing
 import dev.opencrow.cost.Usage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -41,7 +48,7 @@ import java.io.File
 
 enum class Screen { Chat, Settings, Files, Preview, Usage, Display }
 
-data class PendingApproval(val call: ToolCall, val outsideProject: Boolean, val answer: CompletableDeferred<Boolean>)
+data class PendingApproval(val call: ToolCall, val outsideProject: Boolean, val answer: CompletableDeferred<Boolean>, val note: String? = null)
 
 data class ChatInfo(val id: String, val title: String?, val updated: Long)
 
@@ -113,6 +120,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Queued text handed back to the input box after Stop. */
     var restoreInput by mutableStateOf<String?>(null)
     private var stoppedByUser = false
+
+    // ---------- the PC: DeepSeek Harness reached through the OpenCrow bridge ----------
+    private val pcVault = KeyVault(app, "pc_token")
+    /** Where the bridge listens (http://host:port), once paired. */
+    var pcAddress by mutableStateOf(app.getSharedPreferences("ui", 0).getString("pcAddress", null)); private set
+    var pcName by mutableStateOf(app.getSharedPreferences("ui", 0).getString("pcName", null) ?: "My PC"); private set
+    /** True while the chat screen is showing the PC instead of a project on the phone. */
+    var onPc by mutableStateOf(false); private set
+    var pcEffort by mutableStateOf("high"); private set
+    var pcModel by mutableStateOf(""); private set
+    /** Progress or the last problem while pairing (Settings). */
+    var pcStatus by mutableStateOf<String?>(null); private set
+    private var pcStream: Job? = null
+    private var pcTranscript = RemoteTranscript()
+    private var pcApproval: Job? = null
+    private var pcPrompt: Job? = null
+    /** The thinking level of whichever agent the chat talks to. */
+    val thinking get() = if (onPc) pcEffort else settings.thinking
 
     var activity by mutableStateOf<String?>(null); private set
     var error by mutableStateOf<String?>(null)
@@ -272,7 +297,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         checkForUpdate(silent = true)
     }
 
-    val workspaceDir: File? get() = project?.let { File(projectsRoot, it) }
+    val workspaceDir: File? get() = if (onPc) null else project?.let { File(projectsRoot, it) }
     val storageReady: Boolean get() = settings.storageAccess && perms[Perm.Storage] == true
 
     // ---------- setup and permissions ----------
@@ -320,6 +345,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun openProject(name: String) {
         queued.clear()
         if (running) return
+        leavePc()
         project = name
         ctx.getSharedPreferences("ui", 0).edit().putString("lastProject", name).apply()
         migrateSingleChat(name)
@@ -327,6 +353,194 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val last = ctx.getSharedPreferences("ui", 0).getString("lastChat:$name", null)
         val id = chats.firstOrNull { it.id == last }?.id ?: chats.firstOrNull()?.id ?: createChatDir(name)
         openChat(id)
+    }
+
+    // ---------- PC functions ----------
+
+    private fun pcClient(): RemoteDshClient? {
+        val a = pcAddress ?: return null
+        val t = pcVault.get() ?: return null
+        return RemoteDshClient(a, t)
+    }
+
+    /** Pairs with the bridge (a pair link or an address, plus the token) and opens it. */
+    fun connectPc(address: String, token: String) {
+        val p = RemotePairing.parse(address) ?: run { pcStatus = "That isn't an address. Paste the pair link the bridge prints, or host:port."; return }
+        val tok = token.trim().ifEmpty { p.token } ?: run { pcStatus = "Enter the token the bridge printed."; return }
+        pcStatus = "Connecting…"
+        viewModelScope.launch {
+            try {
+                val info = withContext(Dispatchers.IO) { RemoteDshClient(p.baseUrl, tok).info() }
+                pcVault.set(tok)
+                pcAddress = p.baseUrl; pcName = info.host.ifBlank { "My PC" }
+                ctx.getSharedPreferences("ui", 0).edit().putString("pcAddress", p.baseUrl).putString("pcName", pcName).apply()
+                pcStatus = null
+                openPc()
+            } catch (e: RemoteException) { pcStatus = e.message }
+        }
+    }
+
+    fun forgetPc() {
+        if (running && onPc) return
+        leavePc()
+        pcVault.set(null); pcAddress = null; pcStatus = null
+        ctx.getSharedPreferences("ui", 0).edit().remove("pcAddress").remove("pcName").apply()
+        if (project == null || project == pcName) { project = null; messages.clear(); chats.clear(); chatId = null; chatTitle = null }
+        projects.firstOrNull()?.let { openProject(it) }
+    }
+
+    /** Shows the PC in the chat screen: its chats on the list, the latest one open. */
+    fun openPc() {
+        if (running) return
+        val c = pcClient() ?: return
+        queued.clear(); stopPcStream()
+        onPc = true; project = pcName; store = null; agent = null
+        chats.clear(); messages.clear(); chatId = null; chatTitle = null
+        streamingText = ""; streamingReasoning = ""; error = null; notice = null; activity = null; pending = null
+        screen = Screen.Chat
+        viewModelScope.launch {
+            try {
+                val (info, list) = withContext(Dispatchers.IO) { c.info() to c.chats() }
+                if (!onPc) return@launch
+                pcEffort = info.effort.ifEmpty { "high" }; pcModel = info.model
+                chats += list.map { ChatInfo(it.id, it.title.ifEmpty { null }, it.updated) }
+                if (chatId == null) list.firstOrNull()?.let { openPcChat(it.id) }
+            } catch (e: RemoteException) { error = e.message }
+        }
+    }
+
+    private fun leavePc() {
+        if (!onPc) return
+        stopPcStream()
+        onPc = false; project = null; running = false; activity = null; pending = null; liveCallId = null
+        chats.clear(); messages.clear(); chatId = null; chatTitle = null
+    }
+
+    private fun stopPcStream() { pcStream?.cancel(); pcStream = null; pcApproval?.cancel(); pcApproval = null }
+
+    private fun startBlankPcChat() {
+        stopPcStream()
+        chatId = null; chatTitle = null; messages.clear(); pcTranscript = RemoteTranscript()
+        running = false; activity = null; pending = null; liveCallId = null; error = null
+    }
+
+    private fun openPcChat(id: String) {
+        stopPcStream()
+        chatId = id; chatTitle = chats.firstOrNull { it.id == id }?.title
+        messages.clear(); streamingText = ""; streamingReasoning = ""
+        running = false; activity = null; pending = null; liveCallId = null; error = null; notice = null
+        screen = Screen.Chat
+        startPcStream(id)
+    }
+
+    /** Follows the chat for as long as it is open, and picks up where it left off after a dropped connection. */
+    private fun startPcStream(id: String) {
+        val c = pcClient() ?: return
+        val t = RemoteTranscript(); pcTranscript = t
+        pcStream = viewModelScope.launch {
+            var wait = 1000L
+            while (true) {
+                val began = System.currentTimeMillis()
+                try {
+                    c.stream(id, t.lastSeq) { seq, e -> viewModelScope.launch(Dispatchers.Main) { if (pcTranscript === t) onPcEvent(c, id, t, seq, e) } }
+                } catch (e: RemoteException) {
+                    if (e.code in 400..499) { error = e.message; running = false; return@launch }
+                    notice = "Lost the connection to the PC. Reconnecting…"
+                }
+                if (System.currentTimeMillis() - began > 10_000) wait = 1000
+                kotlinx.coroutines.delay(wait); wait = (wait * 2).coerceAtMost(10_000)
+            }
+        }
+    }
+
+    private fun onPcEvent(c: RemoteDshClient, id: String, t: RemoteTranscript, seq: Int, e: RemoteEvent) {
+        if (notice?.startsWith("Lost the connection") == true) notice = null
+        val changed = t.apply(seq, e)
+        when (e) {
+            is RemoteEvent.Status -> {
+                if (e.running && !running) turnStartedAt = System.currentTimeMillis()
+                running = e.running
+                if (e.running) { if (activity == null) activity = "Thinking" }
+                else {
+                    activity = null; liveCallId = null; pending = null
+                    pcRefreshChats(c)
+                    if (queued.isNotEmpty()) {
+                        val next = queued.joinToString("\n\n"); queued.clear()
+                        if (stoppedByUser) restoreInput = next else pcSend(next)
+                    }
+                }
+            }
+            is RemoteEvent.Assistant -> e.toolCalls.lastOrNull()?.let { call ->
+                activity = toolLabel(call.function.name); liveCallId = call.id; liveStartedAt = System.currentTimeMillis(); liveOutput = ""
+            }
+            is RemoteEvent.ToolResult -> { activity = "Thinking"; if (e.callId == liveCallId) { liveCallId = null; liveOutput = "" } }
+            is RemoteEvent.Approval -> {
+                val call = t.callFor(e.callId) ?: ToolCall(e.callId.orEmpty(), function = FunctionCall(e.toolName ?: "bash", "{}"))
+                val answer = CompletableDeferred<Boolean>()
+                pending = PendingApproval(call, outsideProject = false, answer, note = e.reason?.ifBlank { null })
+                pcApproval?.cancel()
+                pcApproval = viewModelScope.launch {
+                    val ok = answer.await()
+                    if (pending?.answer === answer) pending = null
+                    try { withContext(Dispatchers.IO) { c.approve(id, e.requestId, ok) } } catch (x: RemoteException) { error = x.message }
+                }
+            }
+            is RemoteEvent.ApprovalDone -> { pcApproval?.cancel(); pending = null }
+            else -> {}
+        }
+        t.title?.let { title -> if (chatTitle != title) { chatTitle = title; chats.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { chats[it] = chats[it].copy(title = title) } } }
+        if (changed) {
+            val n = t.messages.size
+            if (n == messages.size + 1) messages.add(t.messages.last()) else { messages.clear(); messages += t.messages }
+        }
+    }
+
+    private fun pcRefreshChats(c: RemoteDshClient) {
+        viewModelScope.launch {
+            val list = try { withContext(Dispatchers.IO) { c.chats() } } catch (_: RemoteException) { return@launch }
+            if (!onPc) return@launch
+            chats.clear(); chats += list.map { ChatInfo(it.id, it.title.ifEmpty { null }, it.updated) }
+        }
+    }
+
+    private fun pcSend(text: String) {
+        val c = pcClient() ?: return
+        if ((text.isBlank() && pendingImages.isEmpty()) || running || addingImages) return
+        stoppedByUser = false
+        val images = pendingImages.mapNotNull { p ->
+            val m = Regex("^data:([^;]+);base64,(.*)$", RegexOption.DOT_MATCHES_ALL).find(p.dataUrl) ?: return@mapNotNull null
+            m.groupValues[2] to m.groupValues[1]
+        }
+        pendingImages.clear()
+        val msg = text.trim().ifEmpty { "(image)" }
+        running = true; error = null; notice = null; activity = "Thinking"; turnStartedAt = System.currentTimeMillis()
+        pcPrompt = viewModelScope.launch {
+            try {
+                var id = chatId
+                if (id == null) {
+                    id = withContext(Dispatchers.IO) { c.createChat() }
+                    chatId = id; chats.add(0, ChatInfo(id, null, System.currentTimeMillis())); startPcStream(id)
+                }
+                withContext(Dispatchers.IO) { c.prompt(id, msg, images) }
+            } catch (e: RemoteException) { running = false; activity = null; error = e.message }
+        }
+    }
+
+    private fun pcStop() {
+        val c = pcClient() ?: return
+        val id = chatId ?: return
+        pending?.answer?.complete(false)
+        viewModelScope.launch {
+            pcPrompt?.join() // Stop tapped right after Send: let the message reach the PC first, or the stop would land before it
+            try { withContext(Dispatchers.IO) { c.stop(id) } } catch (e: RemoteException) { error = e.message }
+        }
+    }
+
+    private fun pcSetEffort(level: String) {
+        val c = pcClient() ?: return
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { c.setEffort(level) }; pcEffort = level } catch (e: RemoteException) { error = e.message }
+        }
     }
 
     // ---------- chats ----------
@@ -361,6 +575,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openChat(id: String) {
         queued.clear()
+        if (onPc) { openPcChat(id); return }
         if (running) return
         val name = project ?: return
         val dir = File(chatsDir(name), id).apply { mkdirs() }
@@ -399,12 +614,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun newChat() {
         queued.clear()
         if (running) return
+        if (onPc) { if (messages.any { it.role == "user" }) startBlankPcChat(); return }
         val name = project ?: return
         if (messages.none { it.role == "user" }) return // already on an empty chat
         openChat(createChatDir(name))
     }
 
     fun deleteChat(id: String) {
+        if (onPc) return // chats on the PC are managed there
         val name = project ?: return
         if (running && id == chatId) return
         File(chatsDir(name), id).deleteRecursively()
@@ -572,7 +789,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun answerApproval(ok: Boolean, alwaysShell: Boolean = false) {
-        if (ok && alwaysShell) saveSettings(settings.copy(autoApproveShell = true), null)
+        if (ok && alwaysShell && !onPc) saveSettings(settings.copy(autoApproveShell = true), null)
         pending?.answer?.complete(ok)
     }
 
@@ -582,7 +799,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var addingImages by mutableStateOf(false); private set
 
     fun addImages(uris: List<android.net.Uri>) {
-        val root = workspaceDir ?: return
+        val root = workspaceDir ?: if (onPc) File(ctx.cacheDir, "pc").apply { mkdirs() } else return
         if (uris.isEmpty()) return
         addingImages = true
         viewModelScope.launch {
@@ -612,6 +829,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val pendingFiles = mutableStateListOf<File>()
 
     fun addFiles(uris: List<android.net.Uri>) {
+        if (onPc) { notice = "Files can't be sent to the PC yet. Images work; for anything else, put the file in the PC's project folder."; return }
         val root = workspaceDir ?: return
         if (uris.isEmpty()) return
         addingImages = true
@@ -667,6 +885,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun send(text: String) {
+        if (onPc) { pcSend(text); return }
         val a = agent ?: return
         val s = store ?: return
         if ((text.isBlank() && pendingImages.isEmpty() && pendingFiles.isEmpty()) || running || addingImages) return
@@ -796,6 +1015,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stop() {
         stoppedByUser = true
+        if (onPc) { pcStop(); return }
         recording?.let { finishRecording(it, dev.opencrow.agent.RecordResult(null, null, 0, 0, "stopped by the user")) }
         subagents?.stop(); agent?.stop(); pending?.answer?.complete(false)
     }
@@ -823,7 +1043,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setThinking(level: String) { if (!running) saveSettings(settings.copy(thinking = level), null) }
+    fun setThinking(level: String) {
+        if (running) return
+        if (onPc) pcSetEffort(level) else saveSettings(settings.copy(thinking = level), null)
+    }
 
     /** Opens an HTML file (absolute or relative to the project) in the in-app browser. */
     fun openPreview(path: String) {
