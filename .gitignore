@@ -15,3 +15,4 @@ captures/
 
 # Built in CI by third_party/virgl/build.sh
 app/src/main/jniLibs/
+app/.cxx/
