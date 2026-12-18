@@ -1,0 +1,39 @@
+name: Build Linux GPU driver
+
+# Mesa with the virgl driver for the Linux environment's GPU mode (see third_party/linux-gl).
+# Built natively on an ARM runner inside Alpine, and published as a pre-release that the app
+# downloads; it's never marked latest, so the app updater ignores it.
+on:
+  push:
+    paths:
+      - third_party/linux-gl/**
+      - .github/workflows/linux-gl.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Mesa in Alpine (aarch64)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src alpine:3.24 sh third_party/linux-gl/build.sh /src/out
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: linux-gl-26.1.6
+          target_commitish: ${{ github.sha }}
+          name: Linux GPU driver (Mesa 26.1.6 + virgl)
+          body: Mesa 26.1.6 built with the virgl driver for OpenCrow's Linux environment (GPU mode). Downloaded by the app; not an app release.
+          files: |
+            out/opencrow-gl-aarch64.tar.gz
+            out/opencrow-gl-aarch64.tar.gz.sha256
+          prerelease: true
+          make_latest: "false"
+          overwrite_files: true
