@@ -117,7 +117,7 @@ private fun scheme(d: DsColors, dark: Boolean) = (if (dark) darkColorScheme() el
 )
 
 @Composable
-private fun OpenCrowTheme(settings: AppSettings, content: @Composable () -> Unit) {
+internal fun OpenCrowTheme(settings: AppSettings, content: @Composable () -> Unit) {
     val systemDark = isSystemInDarkTheme()
     val dark = when (settings.theme) { "light" -> false; "dark", "amoled" -> true; else -> systemDark }
     val accent = Color(ACCENTS[settings.accent] ?: ACCENTS.getValue("blue"))
