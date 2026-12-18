@@ -25,7 +25,7 @@ sealed interface AgentEvent {
     data class Retrying(val attempt: Int, val maxAttempts: Int, val reason: String) : AgentEvent
     /** Old history was trimmed and/or summarised to stay inside the context window. */
     data class Compacted(val summarised: Boolean, val tokensBefore: Int, val tokensAfter: Int) : AgentEvent
-    /** Queued user messages were handed to the model mid-turn. */
+    /** A user message was stored: the one that started the turn, or queued ones handed to the model mid-turn. */
     data class UserMessageAdded(val texts: List<String>) : AgentEvent
     data object Finished : AgentEvent
 }
@@ -97,6 +97,8 @@ class Agent(
             chatTools()
             if (store.messages().isEmpty()) store.append(ChatMessage.system(systemPrompt))
             store.append(ChatMessage.user(userText).copy(images = images.ifEmpty { null }))
+            // Tell the screen now, so the message and the live "Thinking" show before the first reply finishes.
+            emit(AgentEvent.UserMessageAdded(listOf(userText)))
             loop(token, emit)
         } finally {
             cancel = null

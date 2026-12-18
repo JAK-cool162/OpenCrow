@@ -573,7 +573,7 @@ private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, 
         ProcessHeader(vm, t, live, expanded) { if (!live) open = !open }
         AnimatedVisibility(expanded) {
             Column(Modifier.padding(top = 10.dp).animateContentSize(tween(220)), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (!live) vm.turnUsage[t.ordinal]?.let { UsageRow(it) }
+                if (!live && open) vm.turnUsage[t.ordinal]?.let { UsageRow(it) } // not while collapsing, or it flashes in
                 t.steps.forEach { m ->
                     m.reasoningContent?.takeIf { it.isNotBlank() }?.let { ThoughtRow(it, live = false) }
                     if (m !== t.answer && !m.content.isNullOrBlank()) {
@@ -581,7 +581,8 @@ private fun TurnView(vm: MainViewModel, t: Turn, results: Map<String?, String>, 
                     }
                     m.toolCalls.orEmpty().forEach { ToolRow(vm, it, results[it.id], toolImages[it.id].orEmpty()) }
                 }
-                if (live && vm.streamingReasoning.isNotBlank() && vm.streamingText.isEmpty()) ThoughtRow(vm.streamingReasoning, live = true)
+                // Stays put when the answer starts (it only stops spinning), so the text below doesn't slide up.
+                if (live && vm.streamingReasoning.isNotBlank()) ThoughtRow(vm.streamingReasoning, live = vm.streamingText.isEmpty())
             }
         }
         val answer = if (live) vm.streamingText.takeIf { it.isNotEmpty() } else t.answer?.content

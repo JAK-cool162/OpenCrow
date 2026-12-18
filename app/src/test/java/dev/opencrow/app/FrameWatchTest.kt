@@ -2,10 +2,8 @@ package dev.opencrow.app
 
 import android.app.Application
 import android.graphics.Bitmap
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.core.app.ApplicationProvider
 import java.net.ServerSocket
 import org.junit.Rule
@@ -29,11 +27,17 @@ class ShadowKeyVault {
     companion object { val store = HashMap<String, String>() }
 }
 
+/** Everything granted: Robolectric can't answer the storage-manager check. */
+@Implements(Permissions::class)
+class ShadowPermissions {
+    @Implementation fun granted(ctx: android.content.Context, p: Perm): Boolean = true
+}
+
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi", shadows = [ShadowKeyVault::class])
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi", shadows = [ShadowKeyVault::class, ShadowPermissions::class])
 class FrameWatchTest {
-    @get:Rule val rule = createComposeRule()
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
     private fun sse(text: String) = "data: $text\n\n"
     private fun delta(field: String, v: String) =
@@ -69,17 +73,26 @@ class FrameWatchTest {
         }.apply { isDaemon = true; start() }
         try {
             val app = ApplicationProvider.getApplicationContext<Application>()
+            app.applicationInfo.nativeLibraryDir = File(app.cacheDir, "native").apply { mkdirs() }.path
+            org.robolectric.Shadows.shadowOf(app.packageManager).setPackagesForUid(android.os.Process.myUid(), app.packageName)
+            org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
             val vm = MainViewModel(app)
             vm.saveProvider(ProviderEntry("fake", "Fake", "http://127.0.0.1:${server.localPort}/v1", listOf("m")), "k")
             vm.setModel(ModelIds.of("fake", "m"))
             vm.finishSetup()
+            vm.createProject("demo")
+            vm.openProject("demo")
             rule.mainClock.autoAdvance = false
             rule.setContent { OpenCrowTheme(vm.settings) { HomeScreen(vm) } }
             var n = 0
             fun frame(tag: String) {
-                rule.mainClock.advanceTimeBy(33)
                 Thread.sleep(33)
-                val bmp = rule.onRoot().captureToImage().asAndroidBitmap()
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                rule.mainClock.advanceTimeBy(33)
+                val v = rule.activity.window.decorView
+                val bmp = Bitmap.createBitmap(v.width.coerceAtLeast(1), v.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                v.draw(android.graphics.Canvas(bmp))
+                println("F$n t=${System.currentTimeMillis() % 100000} run=${vm.running} text=${vm.streamingText.length} reason=${vm.streamingReasoning.length} act=${vm.activity}")
                 File(out, "f%04d_%s.png".format(n++, tag)).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
             }
             repeat(10) { frame("idle") }

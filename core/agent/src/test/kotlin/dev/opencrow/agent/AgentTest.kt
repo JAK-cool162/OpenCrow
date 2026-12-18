@@ -125,6 +125,15 @@ class AgentTest {
         assertTrue(msgs[4].contains("are you there?"))
     }
 
+    @Test fun announcesTheUserMessageBeforeTheFirstReply() {
+        val events = runTurn(agent(tmp.newFolder(), FakeLlm(assistant("hi"))), "hello there")
+        val added = events.indexOfFirst { it is AgentEvent.UserMessageAdded }
+        val stepped = events.indexOfFirst { it is AgentEvent.StepCompleted }
+        assertTrue("no UserMessageAdded", added >= 0)
+        assertTrue("announced after the reply", added < stepped)
+        assertEquals(listOf("hello there"), (events[added] as AgentEvent.UserMessageAdded).texts)
+    }
+
     @Test fun stopsAtSpendingLimit() {
         val dir = tmp.newFolder()
         val ledger = CostLedger(prices)
